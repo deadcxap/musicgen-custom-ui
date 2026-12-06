@@ -91,6 +91,30 @@ function action(text, className, fn, confirmation) {
   });
   return button;
 }
+function bindTabs(tabList, onSelect) {
+  const tabs = [...tabList.querySelectorAll('[role="tab"]')];
+  function selectTab(tab) {
+    for (const button of tabs) {
+      const selected = button === tab;
+      button.setAttribute("aria-selected", String(selected));
+      button.tabIndex = selected ? 0 : -1;
+      el(button.getAttribute("aria-controls")).hidden = !selected;
+    }
+    onSelect?.(tab);
+  }
+  for (const [index, tab] of tabs.entries()) {
+    tab.addEventListener("click", () => selectTab(tab));
+    tab.addEventListener("keydown", event => {
+      const position = {ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: tabs.length - 1}[event.key];
+      if (position === undefined) return;
+      event.preventDefault();
+      const target = tabs[(position + tabs.length) % tabs.length];
+      selectTab(target);
+      target.focus();
+    });
+  }
+  return selectTab;
+}
 function studioCacheKey(key) {
   return studioId === "admin" ? key : key.replace(/^studio\./, "studio." + studioId + ".");
 }
@@ -1017,13 +1041,14 @@ for (const event of ["play", "pause", "ended", "emptied", "error"]) {
   mainPlayer.addEventListener(event, updatePlaybackControls);
 }
 mainPlayer.addEventListener("ended", nextSong);
-let settingsAtOpen;
-el("open-settings").addEventListener("click", () => {
+let settingsAtOpen = null;
+function loadSoundSettings() {
   settingsAtOpen = {...state.settings};
   el("setting-sound").value = settingsAtOpen.sound;
   el("setting-autoplay").checked = settingsAtOpen.autoplay;
-  message("settings-error");
-  el("settings-dialog").showModal();
+}
+el("settings-dialog").addEventListener("close", event => {
+  if (!event.currentTarget.open) settingsAtOpen = null;
 });
 el("test-sound").addEventListener("click", () => playSignal(el("setting-sound").value).catch(error => report(error,"settings-error")));
 el("settings-form").addEventListener("submit", async event => {
@@ -1055,8 +1080,8 @@ async function dismissDialog(dialog) {
   let unsaved = false;
   if (dialog.id === "settings-dialog") {
     if (el("settings-fields").disabled) return;
-    unsaved = el("setting-sound").value !== settingsAtOpen.sound ||
-              el("setting-autoplay").checked !== settingsAtOpen.autoplay;
+    unsaved = settingsAtOpen && (el("setting-sound").value !== settingsAtOpen.sound ||
+                                 el("setting-autoplay").checked !== settingsAtOpen.autoplay);
   } else if (dialog.id === "reference-dialog") {
     if (savingReference) return;
     unsaved = referenceHasUnsavedChanges();
@@ -1604,5 +1629,5 @@ const renderViewerRequests = createViewerInbox(page => {
   viewerRequestPage = page;
   return refresh();
 });
-initIntegrations();
+initSettingsTabs(loadSoundSettings);
 poll();

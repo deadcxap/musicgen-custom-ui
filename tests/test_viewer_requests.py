@@ -156,13 +156,19 @@ async def test_viewer_inbox_keeps_its_page_and_opens_the_existing_draft_editor(s
     await expect(manual_text).to_be_hidden()
 
     await studio.get_by_role("button", name="Настройки", exact=True).click()
-    await studio.get_by_role("button", name="Интеграции", exact=True).click()
-    await studio.get_by_role("button", name="Выпустить ключ").click()
-    await expect(studio.get_by_label("Новый ключ")).to_have_value(re.compile(r"[A-Za-z0-9_-]{43}"))
-    token = await studio.get_by_label("Новый ключ").input_value()
+    settings = studio.get_by_role("dialog", name="Настройки", exact=True)
+    bot_tab = settings.get_by_role("tab", name="Streamer.bot", exact=True)
+    await bot_tab.click()
+    await settings.get_by_role("button", name="Выпустить ключ").click()
+    key = settings.get_by_label("Новый ключ")
+    await expect(key).to_have_value(re.compile(r"[A-Za-z0-9_-]{43}"))
+    token = await key.input_value()
     assert len(token) == 43
-    await studio.locator("#integrations-dialog [data-close]").click()
-    await studio.locator("#settings-dialog [data-close]").click()
+    await settings.get_by_role("tab", name="Twitch", exact=True).click()
+    await bot_tab.click()
+    await expect(key).to_have_value(token)
+    await settings.get_by_role("button", name="Закрыть", exact=True).click()
+    await expect(studio.locator("#streamerbot-key")).to_have_value("")
     headers = {"Authorization": "Bearer " + token}
     for number in range(6):
         result = await studio.request.post(BOT + "/events", headers=headers,

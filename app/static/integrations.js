@@ -1,7 +1,10 @@
 "use strict";
 
-function initIntegrations() {
-  const dialog = el("integrations-dialog");
+function initSettingsTabs(loadSound) {
+  const dialog = el("settings-dialog");
+  const soundTab = el("settings-sound-tab");
+  const twitchTab = el("settings-twitch-tab");
+  const botTab = el("settings-streamerbot-tab");
   const botPath = "/api/integrations/streamerbot";
   const twitchPath = "/api/integrations/twitch";
   const rewardForm = el("twitch-reward-form");
@@ -16,6 +19,7 @@ function initIntegrations() {
   const browserUrl = new URL(window.location.href);
   const oauthResult = browserUrl.searchParams.get("twitch");
   let oauthMessage = Object.hasOwn(oauthResults, oauthResult) ? oauthResults[oauthResult] : "";
+  let visitedTabs;
   el("streamerbot-endpoint").value = new URL(botPath + "/events", window.location.origin).href;
   function showKey(token = "") {
     el("streamerbot-key").value = token;
@@ -23,8 +27,11 @@ function initIntegrations() {
     el("streamerbot-key-hint").hidden = !token;
   }
   async function loadBot() {
+    const visit = visitedTabs;
     const bot = await api(botPath);
+    if (!dialog.open || visit !== visitedTabs) return;
     el("streamerbot-issue").textContent = bot.enabled ? "Заменить ключ" : "Выпустить ключ";
+    el("streamerbot-issue").hidden = false;
     el("streamerbot-revoke").hidden = !bot.enabled;
     el("streamerbot-status").textContent = bot.last_seen
       ? "Последняя заявка " + new Date(bot.last_seen * 1000).toLocaleString("ru-RU")
@@ -51,7 +58,9 @@ function initIntegrations() {
     el("twitch-save").textContent = reward ? "Сохранить награду" : "Создать награду";
   }
   async function loadTwitch() {
+    const visit = visitedTabs;
     const twitch = await api(twitchPath);
+    if (!dialog.open || visit !== visitedTabs) return;
     el("twitch-connect").hidden = !twitch.configured;
     el("twitch-connect").textContent = twitch.login ? "Переподключить Twitch" : "Подключить Twitch";
     el("twitch-disconnect").hidden = !twitch.connected;
@@ -67,17 +76,36 @@ function initIntegrations() {
     else status = "Канал " + twitch.login + " подключён. Ожидаем подтверждения подписок Twitch.";
     el("twitch-status").textContent = status;
     showReward(twitch.reward, twitch);
-    message("twitch-error", twitch.error);
+    message("twitch-error", (oauthResult !== "connected" && oauthMessage) || twitch.error);
+    oauthMessage = "";
   }
-  function open() {
-    message("streamerbot-error");
-    message("twitch-error");
+  const loaders = new Map([
+    [soundTab, [loadSound, "settings-error"]],
+    [twitchTab, [loadTwitch, "twitch-error"]],
+    [botTab, [loadBot, "streamerbot-error"]],
+  ]);
+  const selectTab = bindTabs(el("settings-tabs"), async tab => {
+    const visit = visitedTabs;
+    if (visit.has(tab)) return;
+    visit.add(tab);
+    const [load, errorTarget] = loaders.get(tab);
+    message(errorTarget);
+    try { await load(); }
+    catch (error) {
+      visit.delete(tab);
+      if (dialog.open && visit === visitedTabs) report(error, errorTarget);
+    }
+  });
+  function open(tab) {
+    visitedTabs = new Set();
+    showKey();
+    for (const id of ["streamerbot-issue", "streamerbot-revoke", "twitch-connect", "twitch-disconnect",
+                      "twitch-refresh", "twitch-reward-form"]) el(id).hidden = true;
+    el("twitch-status").textContent = "Загружаем настройки…";
+    el("streamerbot-status").textContent = "Загружаем настройки…";
+    selectTab(tab);
     dialog.showModal();
-    loadBot().catch(error => report(error, "streamerbot-error"));
-    loadTwitch().then(() => {
-      if (oauthMessage && oauthResult !== "connected") message("twitch-error", oauthMessage);
-      oauthMessage = "";
-    }).catch(error => report(error, "twitch-error"));
+    tab.focus();
   }
   async function botAction(button, operation) {
     button.disabled = true;
@@ -86,14 +114,15 @@ function initIntegrations() {
     catch (error) { report(error, "streamerbot-error"); }
     finally { button.disabled = false; }
   }
-  el("open-integrations").addEventListener("click", open);
+  el("open-settings").addEventListener("click", () => open(soundTab));
   el("streamerbot-issue").addEventListener("click", async event => {
     const button = event.currentTarget;
     if (!el("streamerbot-revoke").hidden &&
         !await confirmAction("Заменить ключ?", "В Streamer.bot нужно будет сохранить новый ключ.", "Заменить")) return;
+    const visit = visitedTabs;
     await botAction(button, async () => {
       const {token} = await api(botPath + "/key", "POST");
-      if (dialog.open) showKey(token);
+      if (dialog.open && visit === visitedTabs) showKey(token);
     });
   });
   el("streamerbot-revoke").addEventListener("click", async event => {
@@ -136,10 +165,10 @@ function initIntegrations() {
       });
     } finally { rewardFields.disabled = false; }
   });
-  dialog.addEventListener("close", () => showKey());
+  dialog.addEventListener("close", () => { if (!dialog.open) showKey(); });
   if (oauthMessage) {
     browserUrl.searchParams.delete("twitch");
     history.replaceState(null, "", browserUrl.href);
-    open();
+    open(twitchTab);
   }
 }

@@ -9,31 +9,12 @@ function createViewerInbox(loadPage) {
   };
   const dialog = el("viewer-edit");
   const viewerTab = el("viewer-request-tab");
-  const tabs = [...el("request-tabs").querySelectorAll('[role="tab"]')];
   const prev = el("viewer-prev"), next = el("viewer-next");
   let editing;
   let current;
   let itemsSignature;
 
-  function selectTab(tab) {
-    for (const button of tabs) {
-      const selected = button === tab;
-      button.setAttribute("aria-selected", String(selected));
-      button.tabIndex = selected ? 0 : -1;
-      el(button.getAttribute("aria-controls")).hidden = !selected;
-    }
-  }
-  for (const [index, tab] of tabs.entries()) {
-    tab.addEventListener("click", () => selectTab(tab));
-    tab.addEventListener("keydown", event => {
-      const position = {ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: tabs.length - 1}[event.key];
-      if (position === undefined) return;
-      event.preventDefault();
-      const target = tabs[(position + tabs.length) % tabs.length];
-      selectTab(target);
-      target.focus();
-    });
-  }
+  bindTabs(el("request-tabs"));
   prev.addEventListener("click", () => loadPage(current.page - 1));
   next.addEventListener("click", () => loadPage(current.page + 1));
 
