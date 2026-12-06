@@ -370,14 +370,18 @@ async def test_instrumental_history_keeps_chosen_meter_and_fixed_duration(studio
     assert payload["lyrics"] == "[Instrumental]" and payload["vocal_language"] == "unknown"
 
 
-async def test_player_keeps_lyrics_collapsed_across_songs(studio):
+async def test_player_lyrics_start_collapsed_and_stay_collapsed_across_songs(studio):
     page = studio
     await submit_song(page, "Первый трек", "[Verse]\nПервый куплет")
     text = page.locator("#player-lyrics-content")
+    toggle = page.locator("#player-lyrics summary")
     await pw.expect(text).to_have_text("Первый куплет")
+    await pw.expect(toggle).to_be_visible()
+    await pw.expect(text).to_be_hidden()
     player = page.locator("#player")
     await player.evaluate("p => { p.currentTime = 0.5; }")
-    toggle = page.locator("#player-lyrics summary")
+    await toggle.click()
+    await pw.expect(text).to_be_visible()
     await toggle.click()
     await pw.expect(text).to_be_hidden()
     assert await player.evaluate("p => p.paused && p.currentTime >= 0.49")
@@ -388,3 +392,44 @@ async def test_player_keeps_lyrics_collapsed_across_songs(studio):
     await toggle.press("Enter")
     await pw.expect(text).to_be_visible()
     await pw.expect(text).to_have_text("Другой куплет")
+
+
+async def test_history_play_button_stops_and_tracks_the_current_song(studio):
+    page = studio
+    await configure_audio(page, "off", False)
+    await submit_song(page, "Первый трек")
+    await submit_song(page, "Второй трек")
+    player = page.locator("#player")
+    await player.evaluate("p => { p.loop = true; }")
+    first = page.locator(".history-row").filter(has_text="Первый трек")
+    second = page.locator(".history-row").filter(has_text="Второй трек")
+    play_first = first.get_by_role("button", name="Слушать", exact=True)
+    stop_first = first.get_by_role("button", name="Остановить", exact=True)
+    play_second = second.get_by_role("button", name="Слушать", exact=True)
+    stop_second = second.get_by_role("button", name="Остановить", exact=True)
+
+    await play_first.click(timeout=10000)
+    await pw.expect(stop_first).to_be_visible()
+    await pw.expect(stop_first.locator(".stop-icon")).to_be_visible()
+    await pw.expect(stop_first).to_be_focused()
+    await page.evaluate("refresh()")
+    await pw.expect(stop_first).to_be_visible()
+    await page.wait_for_function("document.querySelector('#player').currentTime > 0.1")
+    await stop_first.click()
+    await pw.expect(play_first).to_be_visible()
+    assert await player.evaluate("p => p.paused && p.currentTime === 0")
+
+    await play_first.click()
+    await pw.expect(stop_first).to_be_visible()
+    await play_second.click(timeout=10000)
+    await pw.expect(play_first).to_be_visible()
+    await pw.expect(stop_second).to_be_visible()
+    await pw.expect(page.locator("#player-title")).to_have_text("Второй трек")
+
+    await player.evaluate("p => p.pause()")
+    await pw.expect(play_second).to_be_visible()
+    await player.evaluate("p => p.play()")
+    await pw.expect(stop_second).to_be_visible()
+    await player.evaluate("p => { p.loop = false; p.currentTime = p.duration - 0.05; }")
+    await pw.expect(play_second).to_be_visible()
+    assert await player.evaluate("p => p.ended")

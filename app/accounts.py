@@ -3,6 +3,9 @@
 from fastapi import FastAPI, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.clients.twitch import TwitchError
+from app.storage import ADMIN_ID
+
 
 class PasswordChange(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
@@ -31,9 +34,17 @@ def attach_account_routes(app: FastAPI, cookie: str) -> None:
         return {"ok": True}
 
     @app.delete("/api/admin/users/{user_id}")
-    def delete_user(request: Request, user_id: str):
+    async def delete_user(request: Request, user_id: str):
+        token = request.cookies.get(cookie)
+        if user_id != ADMIN_ID:
+            with app.state.store.connect() as db:
+                app.state.store.require_admin_session(db, token)
+            try:
+                await app.state.twitch.disconnect(user_id)
+            except TwitchError as exc:
+                raise HTTPException(409, f"Сначала отключите Twitch. {exc}") from None
         try:
-            app.state.store.delete_user(request.cookies.get(cookie), user_id)
+            app.state.store.delete_user(token, user_id)
         except KeyError:
             raise HTTPException(404, "Пользователь не найден.") from None
         return {"ok": True}

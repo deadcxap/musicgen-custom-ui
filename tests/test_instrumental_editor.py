@@ -59,6 +59,8 @@ async def test_instrumental_track_switches_player_content_and_clones_its_mode(st
     await words.fill("[Verse]\nЭто текст первой песни")
     await approve.click()
     await pw.expect(page.locator("#player-lyrics-content")).to_have_text("Это текст первой песни", timeout=10000)
+    await page.locator("#player-lyrics summary").click()
+    await pw.expect(page.locator("#player-lyrics-content")).to_be_visible()
 
     await title.fill("Вторая тема")
     await create.click()

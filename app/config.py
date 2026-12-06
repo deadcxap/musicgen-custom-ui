@@ -28,6 +28,9 @@ class Settings:
     runware_key: str = field(default="", repr=False)
     runware_url: str = ""
     runware_model: str = ""
+    twitch_client_id: str = ""
+    twitch_client_secret: str = field(default="", repr=False)
+    twitch_public_url: str = ""
 
     @classmethod
     def from_env(cls):
@@ -49,4 +52,7 @@ class Settings:
             runware_key=os.getenv("RUNWARE_API_KEY", ""),
             runware_url=os.getenv("RUNWARE_API_URL", ""),
             runware_model=os.getenv("RUNWARE_MODEL", ""),
+            twitch_client_id=os.getenv("TWITCH_CLIENT_ID", ""),
+            twitch_client_secret=os.getenv("TWITCH_CLIENT_SECRET", ""),
+            twitch_public_url=os.getenv("TWITCH_PUBLIC_URL", ""),
         )

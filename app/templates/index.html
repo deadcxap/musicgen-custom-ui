@@ -8,7 +8,7 @@
   <script defer src="{{ static_asset('form-validation.js') }}"></script>
   {% if request.state.user.is_admin %}<script defer src="{{ static_asset('service-balance.js') }}"></script>{% endif %}
   <script id="song-catalog" type="application/json">{{ song_catalog | tojson }}</script>
-  {% for script in ['song-helpers.js', 'lyric-review.js', 'yue-score.js', 'runware-editor.js', 'panel.js'] %}
+  {% for script in ['song-helpers.js', 'lyric-review.js', 'yue-score.js', 'runware-editor.js', 'viewer-requests.js', 'integrations.js', 'panel.js'] %}
   <script defer src="{{ static_asset(script) }}"></script>
   {% endfor %}
 </head><body>
@@ -32,13 +32,30 @@
     <p class="notice error" id="error" role="alert" hidden></p>
     <div class="workspace">
       <div class="column">
-        <section class="panel compose-panel"><h2>Новая заявка</h2>
-          <form id="request-form" class="stack" data-validation-message="error">
-            <label for="request">О чём будет песня?</label>
-            <textarea id="request" rows="3" maxlength="4000" required></textarea>
-            <div class="actions"><button class="primary" id="create-draft" type="submit">Создать черновик</button>
-              <button id="use-example" type="button" hidden>Рискнуть</button><span class="hint" id="request-status" role="status"></span></div>
-          </form>
+        <section class="panel compose-panel">
+          <div class="panel-tabs" id="request-tabs" role="tablist" aria-label="Заявки">
+            <button type="button" role="tab" id="manual-request-tab" aria-controls="manual-request" aria-selected="true">Новая заявка</button>
+            <button type="button" role="tab" id="viewer-request-tab" aria-controls="viewer-inbox" aria-selected="false" tabindex="-1">
+              <span>Заявки зрителей</span><span class="count" id="viewer-count" aria-hidden="true">0</span>
+            </button>
+          </div>
+          <div id="manual-request" role="tabpanel" aria-labelledby="manual-request-tab">
+            <form id="request-form" class="stack" data-validation-message="error">
+              <label for="request">О чём будет песня?</label>
+              <textarea id="request" rows="3" maxlength="4000" required></textarea>
+              <div class="actions"><button class="primary" id="create-draft" type="submit">Создать черновик</button>
+                <button id="use-example" type="button" hidden>Рискнуть</button><span class="hint" id="request-status" role="status"></span></div>
+            </form>
+          </div>
+          <div id="viewer-inbox" role="tabpanel" aria-labelledby="viewer-request-tab" tabindex="0" hidden>
+            <p class="empty" id="viewer-empty">Загрузка заявок…</p>
+            <div id="viewer-requests"></div>
+            <nav class="viewer-pages" id="viewer-pages" aria-label="Страницы заявок зрителей" hidden>
+              <button type="button" id="viewer-prev" disabled>Назад</button>
+              <span class="hint" id="viewer-page" role="status"></span>
+              <button type="button" id="viewer-next" disabled>Далее</button>
+            </nav>
+          </div>
         </section>
         <section class="panel" id="draft-panel" hidden>
           <div class="section-head"><h2>Черновик</h2><span id="save-status" class="hint" role="status"></span></div>
@@ -122,7 +139,7 @@
           <audio id="player" controls preload="none" aria-label="Воспроизведение песни"></audio>
           <p class="hint" id="player-status" role="status"></p>
           <p class="hint" id="player-instrumental" hidden>Инструментал</p>
-          <details id="player-lyrics" open hidden>
+          <details id="player-lyrics" hidden>
             <summary>Текст песни</summary>
             <div id="player-lyrics-content" class="song-text"></div>
           </details>
@@ -142,14 +159,73 @@
     </form>
   </div></dialog>
   <dialog id="settings-dialog" aria-labelledby="settings-heading"><div class="dialog-body">
-    <div class="section-head"><h2 id="settings-heading">Настройки звука</h2><button type="button" class="close-btn" data-close="settings-dialog" aria-label="Закрыть">×</button></div>
-    <form id="settings-form"><fieldset class="stack" id="settings-fields">
-      <label>Сигнал готовности<select id="setting-sound"><option value="chime">Перезвон</option><option value="bell">Колокольчик</option><option value="off">Без звука</option></select></label>
-      <div><button type="button" id="test-sound">Проверить звук</button></div>
-      <label class="check-label"><input type="checkbox" id="setting-autoplay">Автоматически проигрывать готовые песни</label>
-      <p id="settings-error" class="notice error" role="alert" hidden></p>
-      <div class="actions"><button class="primary" type="submit">Сохранить</button></div>
-    </fieldset></form>
+    <div class="section-head"><h2 id="settings-heading">Настройки</h2><button type="button" class="close-btn" data-close="settings-dialog" aria-label="Закрыть">×</button></div>
+    <div class="panel-tabs" id="settings-tabs" role="tablist" aria-label="Разделы настроек">
+      <button type="button" role="tab" id="settings-sound-tab" aria-controls="settings-sound" aria-selected="true">Звук</button>
+      <button type="button" role="tab" id="settings-twitch-tab" aria-controls="settings-twitch" aria-selected="false" tabindex="-1">Twitch</button>
+      <button type="button" role="tab" id="settings-streamerbot-tab" aria-controls="settings-streamerbot" aria-selected="false" tabindex="-1">Streamer.bot</button>
+    </div>
+    <div id="settings-sound" role="tabpanel" aria-labelledby="settings-sound-tab">
+      <form id="settings-form"><fieldset class="stack" id="settings-fields">
+        <label>Сигнал готовности<select id="setting-sound"><option value="chime">Перезвон</option><option value="bell">Колокольчик</option><option value="off">Без звука</option></select></label>
+        <div><button type="button" id="test-sound">Проверить звук</button></div>
+        <label class="check-label"><input type="checkbox" id="setting-autoplay">Автоматически проигрывать готовые песни</label>
+        <p id="settings-error" class="notice error" role="alert" hidden></p>
+        <div class="actions"><button class="primary" type="submit">Сохранить</button></div>
+      </fieldset></form>
+    </div>
+    <section class="stack" id="settings-twitch" role="tabpanel" aria-labelledby="settings-twitch-tab" tabindex="0" hidden>
+      <p id="twitch-status" class="hint" role="status">Загружаем настройки…</p>
+      <div class="actions">
+        <button type="button" class="primary" id="twitch-connect" hidden>Подключить Twitch</button>
+        <button type="button" id="twitch-disconnect" hidden>Отключить</button>
+        <button type="button" id="twitch-refresh" hidden>Обновить</button>
+      </div>
+      <form class="stack" id="twitch-reward-form" data-validation-message="twitch-error" hidden>
+        <fieldset id="twitch-reward-fields" class="stack">
+          <label>Название награды<input id="twitch-title" required maxlength="45" value="Заказать песню"></label>
+          <label>Описание для зрителя<textarea id="twitch-prompt" rows="2" required maxlength="200">Опишите, о чём должна быть песня.</textarea></label>
+          <div class="reward-grid">
+            <label>Цена в баллах<input id="twitch-cost" type="number" min="1" max="1000000000" required value="1000"></label>
+            <label>Цвет фона<input id="twitch-color" type="color" value="#9147ff"></label>
+            <label>Кулдаун, с<input id="twitch-cooldown" type="number" min="1" max="604800" placeholder="Без кулдауна"></label>
+            <label>Лимит на эфир<input id="twitch-stream-limit" type="number" min="1" max="1000000000" placeholder="Без лимита"></label>
+            <label>Лимит на зрителя за эфир<input id="twitch-user-limit" type="number" min="1" max="1000000000" placeholder="Без лимита"></label>
+          </div>
+          <label class="check-label"><input id="twitch-enabled" type="checkbox" checked>Включить награду</label>
+          <label class="check-label"><input id="twitch-paused" type="checkbox">Поставить на паузу</label>
+          <div class="actions" id="twitch-icon-row" hidden>
+            <img id="twitch-icon" alt="Текущая иконка награды" width="48" height="48" hidden>
+            <a class="button-link" id="twitch-dashboard" target="_blank" rel="noopener noreferrer">Изменить иконку в Twitch</a>
+          </div>
+          <div class="actions"><button id="twitch-save" class="primary" type="submit">Сохранить награду</button></div>
+        </fieldset>
+      </form>
+      <p id="twitch-error" class="notice error" role="alert" hidden></p>
+    </section>
+    <section class="stack" id="settings-streamerbot" role="tabpanel" aria-labelledby="settings-streamerbot-tab" tabindex="0" hidden>
+      <p id="streamerbot-status" class="hint" role="status">Загружаем настройки…</p>
+      <label>Адрес приёма событий<input id="streamerbot-endpoint" type="url" readonly></label>
+      <label id="streamerbot-key-label" hidden>Новый ключ<input id="streamerbot-key" type="text" readonly autocomplete="off" spellcheck="false"></label>
+      <p id="streamerbot-key-hint" class="hint" hidden>Скопируйте ключ в Streamer.bot. Он доступен до закрытия окна.</p>
+      <p class="hint">В глобальных переменных Streamer.bot сохраните адрес как <code>musicgenEndpoint</code> и ключ как <code>musicgenKey</code>.</p>
+      <div class="actions">
+        <button type="button" id="streamerbot-issue" hidden>Выпустить ключ</button>
+        <button type="button" id="streamerbot-revoke" hidden>Отозвать ключ</button>
+        <a class="button-link" href="/api/integrations/streamerbot/action" download>Скачать Action</a>
+        <a class="button-link" href="/static/streamerbot-action.cs" download>Исходник C#</a>
+      </div>
+      <p id="streamerbot-error" class="notice error" role="alert" hidden></p>
+    </section>
+  </div></dialog>
+  <dialog id="viewer-edit" aria-labelledby="viewer-edit-title"><div class="dialog-body">
+    <div class="section-head"><h2 id="viewer-edit-title">Изменить описание</h2><button type="button" class="close-btn" data-close="viewer-edit" aria-label="Закрыть">×</button></div>
+    <p id="viewer-original" class="request-quote"></p>
+    <form class="stack" id="viewer-edit-form" data-validation-message="viewer-edit-error">
+      <label>Описание трека<textarea id="viewer-description" rows="5" required maxlength="4000"></textarea></label>
+      <p class="notice error" id="viewer-edit-error" role="alert" hidden></p>
+      <div class="actions"><button id="save-viewer" class="primary" type="submit">Сохранить</button></div>
+    </form>
   </div></dialog>
   <dialog id="reference-dialog" aria-labelledby="reference-title"><div class="dialog-body">
     <div class="section-head"><h2 id="reference-title">Аудиореференс</h2><button type="button" class="close-btn" data-close="reference-dialog" aria-label="Закрыть">×</button></div>

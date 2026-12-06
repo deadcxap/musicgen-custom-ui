@@ -50,18 +50,64 @@ async def test_status_popover_and_click_outside_dirty_settings(studio):
 
     await page.locator("#open-settings").click()
     await page.locator("#setting-autoplay").check()
+    twitch_tab = editor.get_by_role("tab", name="Twitch", exact=True)
+    await twitch_tab.click()
     await page.mouse.click(2, 2)
     warning = page.get_by_role("dialog", name="Изменения не сохранятся")
     await pw.expect(warning).to_be_visible()
     await page.mouse.click(2, 2)
     await pw.expect(warning).to_be_hidden()
     await pw.expect(editor).to_be_visible()
+    await pw.expect(twitch_tab).to_have_attribute("aria-selected", "true")
+    await editor.get_by_role("tab", name="Звук").click()
     await pw.expect(page.locator("#setting-autoplay")).to_be_checked()
     await page.keyboard.press("Escape")
     await warning.locator("#confirm-accept").click()
     await pw.expect(editor).to_be_hidden()
     await page.locator("#open-settings").click()
     await pw.expect(page.locator("#setting-autoplay")).not_to_be_checked()
+
+
+@pytest.mark.parametrize("outcome", ["connected", "denied"])
+async def test_twitch_oauth_opens_the_twitch_tab_and_keeps_settings_edits(studio, outcome):
+    page = studio
+    reads = []
+
+    async def load_twitch(route):
+        reads.append(route.request.url)
+        await route.fulfill(json={"configured": True, "connected": True, "login": "test_channel"})
+
+    await page.route("**/api/integrations/twitch", load_twitch)
+    settings = page.get_by_role("dialog", name="Настройки", exact=True)
+    sound_tab = settings.get_by_role("tab", name="Звук", exact=True)
+    twitch_tab = settings.get_by_role("tab", name="Twitch", exact=True)
+    bot_tab = settings.get_by_role("tab", name="Streamer.bot", exact=True)
+
+    await page.get_by_role("button", name="Настройки", exact=True).click()
+    await pw.expect(sound_tab).to_have_attribute("aria-selected", "true")
+    assert not reads
+    await page.goto("/?twitch=" + outcome)
+    await pw.expect(settings).to_be_visible()
+    await pw.expect(twitch_tab).to_have_attribute("aria-selected", "true")
+    await pw.expect(twitch_tab).to_be_focused()
+    assert page.url.endswith("/")
+    panel = settings.get_by_role("tabpanel", name="Twitch", exact=True)
+    await pw.expect(panel.get_by_text("Канал test_channel подключён. Настройте награду.")).to_be_visible()
+    if outcome == "denied":
+        await pw.expect(panel.get_by_text("Подключение Twitch отменено.")).to_be_visible()
+    title = panel.get_by_label("Название награды")
+    await title.fill("Песня для эфира")
+
+    await twitch_tab.press("ArrowRight")
+    await pw.expect(bot_tab).to_be_focused()
+    await pw.expect(settings.get_by_label("Адрес приёма событий")).to_be_visible()
+    await pw.expect(panel).to_be_hidden()
+    await bot_tab.press("Home")
+    await pw.expect(sound_tab).to_be_focused()
+    await pw.expect(settings.get_by_label("Сигнал готовности")).to_be_visible()
+    await sound_tab.press("ArrowRight")
+    await pw.expect(title).to_have_value("Песня для эфира")
+    assert len(reads) == 1
 
 
 async def open_editor_with_file(page):

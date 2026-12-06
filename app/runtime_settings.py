@@ -158,6 +158,12 @@ class RuntimeSettings:
                 os.fchmod(source.fileno(), 0o600)
             return Fernet(source.read())
 
+    def seal(self, value: str) -> str:
+        return self._cipher(create=True).encrypt(value.encode()).decode()
+
+    def unseal(self, value: str) -> str:
+        return self._cipher(create=False).decrypt(value.encode()).decode()
+
     def _resolve(self, overrides):
         values = {}
         for name in FIELDS:

@@ -365,6 +365,15 @@ class Queue:
         with self._db() as db:
             return [row[0] for row in db.execute("SELECT id FROM jobs")]
 
+    def job_outcomes(self, owner: str, ids: list[str]) -> dict[str, dict]:
+        if not ids:
+            return {}
+        with self._db() as db:
+            return {row["id"]: dict(row) for row in db.execute("""
+                SELECT id,status,ready_at FROM jobs WHERE owner=?
+                    AND id IN (SELECT value FROM json_each(?))
+                """, (owner, json.dumps(ids)))}
+
     def runware_statistics(self) -> dict:
         """Average spend per minute of delivered music across the studios."""
         with self._db() as db:

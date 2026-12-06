@@ -28,7 +28,7 @@ function report(error, target = "error") {
 }
 async function api(path, method = "GET", data) {
   const options = {method, headers: {"X-Studio-Id": studioId}, credentials: "same-origin", cache: "no-store"};
-  if (path === "/api/state") options.signal = AbortSignal.timeout(5000);
+  if (path === "/api/state" || path.startsWith("/api/state?")) options.signal = AbortSignal.timeout(5000);
   if (data instanceof FormData) options.body = data;
   else if (data !== undefined) {
     options.headers["Content-Type"] = "application/json";
@@ -91,6 +91,30 @@ function action(text, className, fn, confirmation) {
   });
   return button;
 }
+function bindTabs(tabList, onSelect) {
+  const tabs = [...tabList.querySelectorAll('[role="tab"]')];
+  function selectTab(tab) {
+    for (const button of tabs) {
+      const selected = button === tab;
+      button.setAttribute("aria-selected", String(selected));
+      button.tabIndex = selected ? 0 : -1;
+      el(button.getAttribute("aria-controls")).hidden = !selected;
+    }
+    onSelect?.(tab);
+  }
+  for (const [index, tab] of tabs.entries()) {
+    tab.addEventListener("click", () => selectTab(tab));
+    tab.addEventListener("keydown", event => {
+      const position = {ArrowLeft: index - 1, ArrowRight: index + 1, Home: 0, End: tabs.length - 1}[event.key];
+      if (position === undefined) return;
+      event.preventDefault();
+      const target = tabs[(position + tabs.length) % tabs.length];
+      selectTab(target);
+      target.focus();
+    });
+  }
+  return selectTab;
+}
 function studioCacheKey(key) {
   return studioId === "admin" ? key : key.replace(/^studio\./, "studio." + studioId + ".");
 }
@@ -118,6 +142,7 @@ let preparingScore = false;
 let creating = false;
 let refreshing = 0;
 let stateVersion = 0;
+let viewerRequestPage = 1;
 let knownReady = null;
 let playerId = null;
 let stagedTrack = null; // "ready", "history" or "requested" until playback starts.
@@ -437,6 +462,17 @@ function selectNewDraft(draft) {
   state.drafts = [draft, ...state.drafts.filter(item => item.id !== draft.id)];
   displayDraft(draft);
   renderDraftList();
+}
+async function openViewerDraft(path, decision) {
+  if (draftBusy || creating) return;
+  const save = persistDraft();
+  setDraftBusy(true);
+  try {
+    await save;
+    selectNewDraft(await api(path + "/accept", "POST", decision));
+    await refresh();
+  } finally { setDraftBusy(false); }
+  el("brief-style").focus();
 }
 el("request-form").addEventListener("submit", async event => {
   event.preventDefault();
@@ -760,10 +796,15 @@ function createHistoryRow(job) {
   if (job.owner_name) status.prepend("Студия ", dom("span", "history-owner"), " · ");
   info.append(dom("div", "item-title", job.request), status, dom("p", "danger history-error"), metrics);
   const actions = dom("div", "actions");
-  const listen = action("Слушать", "history-listen", () => playJob(job));
+  const listen = labelHistoryIcon(dom("button", "history-listen"), "play", "Слушать");
+  listen.type = "button";
+  const stop = dom("span", "stop-icon");
+  stop.setAttribute("aria-hidden", "true");
+  listen.append(stop);
+  listen.addEventListener("click", () => toggleHistoryPlayback(job));
   const download = dom("a", "button-link history-download", "Скачать");
   download.href = audioPath(job.id) + "?download=true";
-  actions.append(labelHistoryIcon(listen, "play", "Слушать"), labelHistoryIcon(download, "download", "Скачать"));
+  actions.append(listen, labelHistoryIcon(download, "download", "Скачать"));
   if (job.is_own !== false) {
     const variant = action("Ещё вариант", "history-variant", () => createVariant(job.id));
     const remove = action("Удалить", "danger history-delete", async () => {
@@ -867,7 +908,39 @@ async function playSignal(name) {
     note.onended = () => { note.disconnect(); gain.disconnect(); };
   });
 }
-let startingPlayback = false;
+const mainPlayer = el("player");
+let startingPlayback = null;
+
+function playingTrackId() {
+  return mainPlayer.paused || mainPlayer.ended || mainPlayer.error ? null : playerId;
+}
+
+function setHistoryPlaybackButton(button, playing) {
+  const label = playing ? "Остановить" : "Слушать";
+  button.classList.toggle("primary", playing);
+  button.title = label;
+  button.setAttribute("aria-label", label);
+}
+
+function updatePlaybackControls() {
+  const id = playingTrackId();
+  mainPlayer.closest("section").classList.toggle("playing", id !== null);
+  const history = el("history");
+  const previous = history.querySelector(".history-listen.primary");
+  const current = id === null ? null : history.querySelector(`[data-id="${CSS.escape(id)}"] .history-listen:not([hidden])`);
+  if (previous === current) return;
+  if (previous) setHistoryPlaybackButton(previous, false);
+  if (current) setHistoryPlaybackButton(current, true);
+}
+
+function toggleHistoryPlayback(job) {
+  message("error");
+  if (playingTrackId() === job.id) {
+    mainPlayer.pause();
+    mainPlayer.currentTime = 0;
+  } else playJob(job);
+}
+
 async function showPlayerLyrics(id) {
   const section = el("player-lyrics");
   const content = el("player-lyrics-content");
@@ -900,15 +973,17 @@ function selectTrack(job, staged) {
     showPlayerLyrics(job.id);
   }
 }
-async function playJob(job) {
+function playJob(job) {
   waitingTracks = waitingTracks.filter(id => id !== job.id);
   selectTrack(job, "requested");
-  startingPlayback = true;
-  try { await el("player").play(); }
-  catch (error) {
-    if (playerId !== job.id || error.name === "AbortError") return;
+  const playback = mainPlayer.play();
+  startingPlayback = playback;
+  playback.catch(error => {
+    if (startingPlayback !== playback || playerId !== job.id || error.name === "AbortError") return;
     el("player-status").textContent = error.name === "NotAllowedError" ? "Нажмите ▶ на плеере, чтобы начать воспроизведение." : "Не удалось воспроизвести трек. Попробуйте скачать файл.";
-  } finally { startingPlayback = false; }
+  }).finally(() => {
+    if (startingPlayback === playback) startingPlayback = null;
+  });
 }
 function nextSong() {
   const id = waitingTracks.shift();
@@ -961,17 +1036,19 @@ function handleReady() {
     selectTrack(ready.at(-1), "history");
   }
 }
-el("player").addEventListener("ended", nextSong);
-el("player").addEventListener("play", () => { stagedTrack = null; el("player").closest("section").classList.add("playing"); el("player-status").textContent = ""; });
-el("player").addEventListener("pause", () => el("player").closest("section").classList.remove("playing"));
-el("player").addEventListener("ended", () => el("player").closest("section").classList.remove("playing"));
-let settingsAtOpen;
-el("open-settings").addEventListener("click", () => {
+mainPlayer.addEventListener("play", () => { stagedTrack = null; el("player-status").textContent = ""; });
+for (const event of ["play", "pause", "ended", "emptied", "error"]) {
+  mainPlayer.addEventListener(event, updatePlaybackControls);
+}
+mainPlayer.addEventListener("ended", nextSong);
+let settingsAtOpen = null;
+function loadSoundSettings() {
   settingsAtOpen = {...state.settings};
   el("setting-sound").value = settingsAtOpen.sound;
   el("setting-autoplay").checked = settingsAtOpen.autoplay;
-  message("settings-error");
-  el("settings-dialog").showModal();
+}
+el("settings-dialog").addEventListener("close", event => {
+  if (!event.currentTarget.open) settingsAtOpen = null;
 });
 el("test-sound").addEventListener("click", () => playSignal(el("setting-sound").value).catch(error => report(error,"settings-error")));
 el("settings-form").addEventListener("submit", async event => {
@@ -1003,8 +1080,8 @@ async function dismissDialog(dialog) {
   let unsaved = false;
   if (dialog.id === "settings-dialog") {
     if (el("settings-fields").disabled) return;
-    unsaved = el("setting-sound").value !== settingsAtOpen.sound ||
-              el("setting-autoplay").checked !== settingsAtOpen.autoplay;
+    unsaved = settingsAtOpen && (el("setting-sound").value !== settingsAtOpen.sound ||
+                                 el("setting-autoplay").checked !== settingsAtOpen.autoplay);
   } else if (dialog.id === "reference-dialog") {
     if (savingReference) return;
     unsaved = referenceHasUnsavedChanges();
@@ -1129,9 +1206,10 @@ window.addEventListener("scroll", positionHealthPopover, {passive: true});
 
 async function refresh() {
   const sequence = ++refreshing, version = stateVersion;
+  const path = viewerRequestPage === 1 ? "/api/state" : `/api/state?viewer_page=${viewerRequestPage}`;
   let latest;
   try {
-    latest = await api("/api/state");
+    latest = await api(path);
     if (!latest || !Array.isArray(latest.jobs)) throw new Error("Не удалось прочитать состояние панели.");
   } catch {
     if (sequence !== refreshing) return;
@@ -1145,11 +1223,13 @@ async function refresh() {
   lastPanelSuccess = Date.now() / 1000;
   if (version !== stateVersion) { renderConnection(); return; }
   state = latest;
+  viewerRequestPage = state.viewer_requests?.page ?? 1;
   state.history ??= state.jobs;
   message("model-error", state.model_error || "");
   updateCreateButtons();
   el("regen-draft").disabled = draftBusy;
-  renderDraftList(); renderJobs(); renderConnection(); handleReady();
+  renderDraftList(); renderJobs(); renderViewerRequests(state.viewer_requests); renderConnection(); handleReady();
+  updatePlaybackControls();
 }
 async function poll() {
   await refresh();
@@ -1545,4 +1625,9 @@ el("reference-form").addEventListener("submit", async event => {
   }
 });
 document.querySelector('form[action="/logout"]').addEventListener("submit", clearStudioCache);
+const renderViewerRequests = createViewerInbox(page => {
+  viewerRequestPage = page;
+  return refresh();
+});
+initSettingsTabs(loadSoundSettings);
 poll();

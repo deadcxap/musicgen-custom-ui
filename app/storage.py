@@ -60,6 +60,7 @@ class StudioStorage:
         db = sqlite3.connect(self.database, timeout=5)
         db.row_factory = sqlite3.Row
         try:
+            db.execute("PRAGMA foreign_keys=ON")
             with db:
                 yield db
         finally:
@@ -95,14 +96,20 @@ class StudioStorage:
 
     def create_draft(self, request, brief, usage: Usage | None = None, *,
                      reference_id: str | None = None, missing_reference: bool = False):
-        key = uuid4().hex
         with self.connect() as db:
-            db.execute("""
-                INSERT INTO draft (id,owner,request,brief,created,usage,reference_id,missing_reference)
-                VALUES (?,?,?,?,?,?,?,?)
-            """, (key, self.owner, request, json.dumps(brief, ensure_ascii=False), time.time(),
-                  json.dumps(usage) if usage is not None else None, reference_id, missing_reference))
+            key = self.insert_draft(db, request, brief, usage, reference_id=reference_id,
+                                    missing_reference=missing_reference)
         return self.draft(key)
+
+    def insert_draft(self, db, request, brief, usage: Usage | None = None, *,
+                     reference_id: str | None = None, missing_reference: bool = False):
+        key = uuid4().hex
+        db.execute("""
+            INSERT INTO draft (id,owner,request,brief,created,usage,reference_id,missing_reference)
+            VALUES (?,?,?,?,?,?,?,?)
+        """, (key, self.owner, request, json.dumps(brief, ensure_ascii=False), time.time(),
+              json.dumps(usage) if usage is not None else None, reference_id, missing_reference))
+        return key
 
     def _add_usage(self, db, key: str, sample: Usage):
         row = db.execute("SELECT usage FROM draft WHERE owner=? AND id=?", (self.owner, key)).fetchone()
@@ -333,6 +340,12 @@ class Storage(StudioStorage):
             return None
         with self.connect() as db:
             return self._session_user(db, token)
+
+    def session_digest(self, owner, token):
+        if owner == ADMIN_ID:
+            with self.connect() as db:
+                return self._admin_digest(self._admin(db), token)
+        return hashlib.sha256(token.encode()).digest()
 
     def require_admin_session(self, db, token):
         user = self._session_user(db, token)

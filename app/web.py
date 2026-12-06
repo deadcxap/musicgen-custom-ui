@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import logging
+import re
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
 from functools import cache, reduce
@@ -9,7 +10,7 @@ from typing import Annotated, Literal
 from weakref import WeakValueDictionary
 from urllib.parse import parse_qsl, urlsplit
 
-from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import Depends, FastAPI, File, Form, HTTPException, Query, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from fastapi.templating import Jinja2Templates
@@ -22,6 +23,7 @@ from app.clients.openrouter import OpenRouterError
 from app.login_throttle import LoginThrottle
 from app.lyric_review import LyricEdit
 from app.references import References
+from app.sources import STREAMERBOT_EVENTS, TWITCH_CALLBACK, TWITCH_EVENTS
 from app.sources.manual import ManualRequest
 from app.storage import AccountConflict, SESSION_SECONDS, SessionExpired, StudioStorage
 from app.usage import add_usage, empty_usage
@@ -41,6 +43,7 @@ templates = Jinja2Templates(directory=Path(__file__).parent / "templates", conte
 templates.env.globals["static_asset"] = static_asset
 COOKIE = "ace_session"
 MAX_LOGIN_BYTES = 8 * 1024
+TWITCH_HOOK = re.compile(re.escape(TWITCH_EVENTS) + r"/[0-9a-f]{32}")
 logger = logging.getLogger("uvicorn.error.panel.drafts")
 
 
@@ -106,6 +109,14 @@ class PlaybackSettings(BaseModel):
     sound: Literal["chime", "bell", "off"]
 
 
+class ViewerDecision(BaseModel):
+    revision: int = Field(strict=True, ge=0)
+
+
+class ViewerEdit(ManualRequest, ViewerDecision):
+    pass
+
+
 async def read_login_credentials(request: Request) -> tuple[str, str]:
     media_type = request.headers.get("content-type", "").partition(";")[0].strip().lower()
     if media_type != "application/x-www-form-urlencoded":
@@ -162,7 +173,9 @@ def attach_routes(app: FastAPI):
             if (request.headers.get("sec-fetch-site") == "cross-site" or
                     (origin and urlsplit(origin).netloc != request.headers.get("host"))):
                 return JSONResponse({"detail": "Откройте панель и повторите действие."}, status_code=403)
-        if path not in {"/login", "/robots.txt"} and not path.startswith("/static/"):
+        external = ((request.method == "POST" and (path == STREAMERBOT_EVENTS or TWITCH_HOOK.fullmatch(path)))
+                    or (request.method == "GET" and path == TWITCH_CALLBACK))
+        if not external and path not in {"/login", "/robots.txt"} and not path.startswith("/static/"):
             user = state.store.session_user(request.cookies.get(COOKIE))
             if not user:
                 if path.startswith("/api/"):
@@ -185,8 +198,14 @@ def attach_routes(app: FastAPI):
 
     @app.exception_handler(RequestValidationError)
     async def invalid_fields(request, exc):
-        if request.url.path.startswith("/api/admin/users"):
+        path = request.url.path
+        if path.startswith("/api/admin/users"):
             return JSONResponse({"detail": "Проверьте логин и пароль. Новый пароль должен содержать не менее 8 символов."},
+                                status_code=422)
+        if path.startswith("/api/viewer-requests/"):
+            return JSONResponse({"detail": "Проверьте описание заявки. Допустимо до 4000 символов."}, status_code=422)
+        if path == "/api/integrations/twitch/reward":
+            return JSONResponse({"detail": "Проверьте название, описание, цену и ограничения награды Twitch."},
                                 status_code=422)
         return JSONResponse({"detail": "Проверьте заполненные поля, темп и длительность."}, status_code=422)
 
@@ -252,10 +271,12 @@ def attach_routes(app: FastAPI):
         return templates.TemplateResponse(request=request, name="admin.html")
 
     @app.get("/api/state")
-    async def current_state(studio: SignedInStudio, request: Request):
+    async def current_state(studio: SignedInStudio, request: Request, viewer_page: Annotated[int, Query(ge=1)] = 1):
         jobs = state.queue.state(studio.history_owner)
-        result = {"drafts": studio.store.drafts(), "jobs": jobs, "presets": studio.refs.presets(),
+        drafts = studio.store.drafts()
+        result = {"drafts": drafts, "jobs": jobs, "presets": studio.refs.presets(),
                   "engine": state.queue.engine_name, "settings": studio.store.settings(),
+                  "viewer_requests": state.viewers.snapshot(studio.owner, drafts, viewer_page),
                   "model_error": state.model_error, "health": state.health.snapshot()}
         if studio.is_admin:
             names = {user["id"]: user["username"] for user in state.store.users(request.cookies.get(COOKIE))}
@@ -312,14 +333,65 @@ def attach_routes(app: FastAPI):
         if payload.reference_id is not None:
             raise HTTPException(422, "YuE2 не принимает аудиореференсы. Снимите референс перед отправкой.")
 
-    @app.post("/api/drafts", status_code=201)
-    async def new_draft(studio: SignedInStudio, payload: ManualRequest):
+    async def prepare_draft(studio, text, save):
         samples = []
-        brief = await generate(payload.request, samples.append)
+        brief = await generate(text, samples.append)
         usage = reduce(add_usage, samples, empty_usage()) if samples else None
-        draft = studio.store.create_draft(payload.request, brief, usage=usage)
+        draft = save(text, brief, usage)
+        if draft is None:
+            raise HTTPException(409, "Заявка изменилась во время подготовки черновика.")
         logger.info("Создан черновик %s.", draft["id"])
         return review_new_words(studio, draft)
+
+    @app.post("/api/drafts", status_code=201)
+    async def new_draft(studio: SignedInStudio, payload: ManualRequest):
+        return await prepare_draft(studio, payload.request, studio.store.create_draft)
+
+    def viewer_or_404(studio, id):
+        row = state.viewers.get(studio.owner, id)
+        if row is None:
+            raise HTTPException(404, "Заявка зрителя не найдена.")
+        return row
+
+    @app.patch("/api/viewer-requests/{id}")
+    async def edit_viewer(studio: SignedInStudio, id: str, payload: ViewerEdit):
+        viewer_or_404(studio, id)
+        if not state.viewers.edit(studio.owner, id, payload.revision, payload.request):
+            raise HTTPException(409, "Заявка изменилась. Откройте её снова.")
+        return {"ok": True}
+
+    @app.post("/api/viewer-requests/{id}/accept")
+    async def accept_viewer(studio: SignedInStudio, id: str, payload: ViewerDecision):
+        row = viewer_or_404(studio, id)
+        status = state.viewers.status(row, studio.store)
+        if status == "draft" and (draft := studio.store.draft(row["draft_id"])):
+            return draft
+        if status not in {"pending", "preparing", "retry", "failed"} or row["revision"] != payload.revision:
+            raise HTTPException(409, "Заявка изменилась. Откройте её снова.")
+        if not row["request"]:
+            raise HTTPException(422, "Добавьте описание трека.")
+        attempt = state.viewers.begin(studio.owner, id, payload.revision, row["draft_id"])
+        if attempt is None:
+            raise HTTPException(409, "Заявка уже обрабатывается или изменилась.")
+        try:
+            return await prepare_draft(studio, attempt["request"], lambda text, brief, usage:
+                                       state.viewers.create_draft(studio.store, id, attempt["attempt"],
+                                                                  text, brief, usage))
+        finally:
+            state.viewers.release(studio.owner, id, attempt["attempt"])
+
+    @app.post("/api/viewer-requests/{id}/reject")
+    async def reject_viewer(studio: SignedInStudio, id: str, payload: ViewerDecision):
+        row = viewer_or_404(studio, id)
+        if row["state"] == "rejected":
+            return {"ok": True}
+        if (row["revision"] != payload.revision
+                or state.viewers.status(row, studio.store) not in {"pending", "retry", "draft", "failed"}
+                or not state.viewers.reject(studio.owner, row)):
+            raise HTTPException(409, "Заявка изменилась. Откройте её снова.")
+        if row["source"] == "twitch":
+            state.twitch.schedule(studio.owner)
+        return {"ok": True}
 
     @app.post("/api/drafts/{key}/regenerate")
     async def regenerate(studio: SignedInStudio, key: str, payload: DraftRegeneration | None = None):
@@ -434,6 +506,8 @@ def attach_routes(app: FastAPI):
                 reference = selected_reference(studio, payload.reference_id)
                 if reference is not None and (name := studio.refs.preset_name(payload.reference_id)):
                     selection["reference_name"] = name
+                if state.viewers.canceled(studio.owner, key):
+                    raise HTTPException(409, "Зрителю уже вернули баллы на Twitch.")
                 state.queue.enqueue(key, draft["request"], approved, reference, usage=latest["usage"],
                                     owner=studio.owner, abc=abc, selection=selection)
                 studio.store.remove_draft(key)
