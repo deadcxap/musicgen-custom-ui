@@ -31,6 +31,7 @@ class Settings:
     twitch_client_id: str = ""
     twitch_client_secret: str = field(default="", repr=False)
     twitch_public_url: str = ""
+    cost_multiplier: str = ""
 
     @classmethod
     def from_env(cls):
@@ -55,4 +56,5 @@ class Settings:
             twitch_client_id=os.getenv("TWITCH_CLIENT_ID", ""),
             twitch_client_secret=os.getenv("TWITCH_CLIENT_SECRET", ""),
             twitch_public_url=os.getenv("TWITCH_PUBLIC_URL", ""),
+            cost_multiplier=os.getenv("COST_MULTIPLIER", ""),
         )

@@ -41,6 +41,8 @@ AUDIO_OBSERVER = """() => {
 
 
 async def test_admin_can_listen_to_another_studio_without_announcing_its_completion(studio, upstream):
+    settings = await studio.request.patch("/api/admin/settings", data={"changes": {"COST_MULTIPLIER": "2.5"}})
+    assert settings.ok
     credentials = {"username": "radio", "password": "radio-password"}
     assert (await studio.request.post("/api/admin/users", data=credentials)).status == 201
     artist = await studio.context.browser.new_page(base_url=studio.url)
@@ -56,9 +58,10 @@ async def test_admin_can_listen_to_another_studio_without_announcing_its_complet
         row = studio.locator(".history-row").filter(has_text=title)
         own_row = artist.locator(".history-row").filter(has_text=title)
         costs = "Стоимость: текст $0,0012, проверки $0,0001, музыка $0,00, ВСЕГО $0,0013"
+        marked_costs = "Стоимость: текст $0,003, проверки $0,00025, музыка $0,00, ВСЕГО $0,00325"
         await pw.expect(row.locator(".history-owner")).to_contain_text("radio")
-        for track in (row, own_row):
-            await pw.expect(track.locator(".history-metrics")).to_contain_text(costs)
+        for track, expected in ((row, costs), (own_row, marked_costs)):
+            await pw.expect(track.locator(".history-metrics")).to_contain_text(expected)
             await pw.expect(track.locator(".history-metrics")).not_to_contain_text("Токены")
         await pw.expect(studio.locator("#queue-count")).to_have_text("0")
         await pw.expect(artist.locator("#queue-count")).to_have_text("1")

@@ -77,7 +77,7 @@ async def test_runware_health_uses_only_local_configuration_and_persists_selecti
 
 
 async def test_runtime_overrides_persist_without_disclosing_keys_and_reset_to_external(tmp_path):
-    config = replace(settings(tmp_path), model="external/model")
+    config = replace(settings(tmp_path), model="external/model", cost_multiplier="1.25")
     upstream = FakeServices()
     requests = []
 
@@ -95,11 +95,17 @@ async def test_runtime_overrides_persist_without_disclosing_keys_and_reset_to_ex
         assert initial["OPENROUTER_MODEL"] == {"source": "external", "value": None}
         assert initial["OPENROUTER_REASONING_EFFORT"] == {"source": "default", "value": "low"}
         assert initial["OPENROUTER_API_KEY"] == {"source": "unset", "value": None}
+        assert state.runtime.values["COST_MULTIPLIER"] == "1.25"
         assert state.health.snapshot()["status"] == "red"
         assert not requests
 
+        for invalid in ("-1", "NaN", "Infinity", "1e309", "2,5,0"):
+            with pytest.raises(ValueError, match="множитель стоимости"):
+                await state.runtime.update({"COST_MULTIPLIER": invalid})
+        assert state.runtime.values["COST_MULTIPLIER"] == "1.25"
         updates = {"ACE_API_URL": "http://ace.test/", "ACE_API_KEY": "saved-ace-secret",
-                   "OPENROUTER_API_KEY": "saved-router-secret", "OPENROUTER_MODEL": "changed/model"}
+                   "OPENROUTER_API_KEY": "saved-router-secret", "OPENROUTER_MODEL": "changed/model",
+                   "COST_MULTIPLIER": "2,50"}
         await state.runtime.update(updates)
         await state.ensure_model()
         assert requests[-1].url.path.endswith("/models/changed/model/endpoints")
@@ -120,7 +126,9 @@ async def test_runtime_overrides_persist_without_disclosing_keys_and_reset_to_ex
         state = app.state
         assert state.model_error is None
         assert requests[-1].headers["Authorization"] == "Bearer saved-router-secret"
-        await state.runtime.update({"OPENROUTER_MODEL": None})
+        assert state.runtime.snapshot()["COST_MULTIPLIER"] == {"source": "override", "value": "2.50"}
+        await state.runtime.update({"OPENROUTER_MODEL": None, "COST_MULTIPLIER": None})
+        assert state.runtime.values["COST_MULTIPLIER"] == "1.25"
         await state.ensure_model()
         assert requests[-1].url.path.endswith("/models/external/model/endpoints")
         assert state.runtime.snapshot()["OPENROUTER_MODEL"] == initial["OPENROUTER_MODEL"]

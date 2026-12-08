@@ -105,6 +105,22 @@ async def test_admin_can_change_and_reset_lyric_review_settings_independently(st
     await pw.expect(model).to_have_value(DEFAULTS["OPENROUTER_REVIEW_MODEL"])
 
 
+async def test_admin_can_save_and_reset_the_cost_multiplier(studio):
+    await studio.goto("/admin#connections")
+    multiplier = studio.get_by_label("Множитель стоимости", exact=True)
+    save = studio.get_by_role("button", name="Сохранить настройки")
+    await pw.expect(multiplier).to_have_value("1")
+    await multiplier.fill("2,5")
+    await save.click()
+    await pw.expect(studio.locator("#save-status")).to_have_text("Настройки сохранены")
+    await studio.reload()
+    await pw.expect(multiplier).to_have_value("2.5")
+    await studio.locator('[data-reset="COST_MULTIPLIER"]').click()
+    await save.click()
+    await pw.expect(studio.locator("#save-status")).to_have_text("Настройки сохранены")
+    await pw.expect(multiplier).to_have_value("1")
+
+
 async def test_custom_accents_follow_the_system_theme_across_pages(studio):
     await studio.goto("/admin")
     await studio.get_by_label("Цветовая тема").select_option("system")

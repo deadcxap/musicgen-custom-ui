@@ -7,6 +7,7 @@ import math
 import os
 import re
 import tempfile
+from decimal import Decimal, DecimalException
 from pathlib import Path
 from stat import S_IMODE
 from urllib.parse import urlsplit
@@ -32,7 +33,7 @@ FIELDS = {
     "OPENROUTER_API_KEY": "router_key", "OPENROUTER_MODEL": "model",
     "OPENROUTER_REASONING_EFFORT": "effort", "FORWARDED_ALLOW_IPS": "forwarded_allow_ips",
     "OPENROUTER_REVIEW_MODEL": "review_model", "OPENROUTER_REVIEW_REASONING_EFFORT": "review_effort",
-    "UVICORN_LOG_LEVEL": "log_level",
+    "UVICORN_LOG_LEVEL": "log_level", "COST_MULTIPLIER": "cost_multiplier",
 }
 RUNTIME_KEYS = frozenset(FIELDS)
 SECRETS = {"ACE_API_KEY", "OPENROUTER_API_KEY", "RUNWARE_API_KEY"}
@@ -40,7 +41,7 @@ DEFAULTS = {"MUSIC_ENGINE": "ace_step", "YUE_GUIDANCE_SCALE": "1", "YUE_NUM_INFE
             "RUNWARE_API_URL": RUNWARE_API_URL, "RUNWARE_MODEL": RUNWARE_MODEL,
             "OPENROUTER_REASONING_EFFORT": "low", "OPENROUTER_REVIEW_MODEL": "particle-ai/particle-1",
             "OPENROUTER_REVIEW_REASONING_EFFORT": "low", "FORWARDED_ALLOW_IPS": "127.0.0.1,::1",
-            "UVICORN_LOG_LEVEL": "info"}
+            "UVICORN_LOG_LEVEL": "info", "COST_MULTIPLIER": "1"}
 ACE_KEYS = {"ACE_API_URL", "ACE_API_KEY"}
 YUE_KEYS = {"YUE_API_URL", "YUE_GUIDANCE_SCALE", "YUE_NUM_INFERENCE_STEPS"}
 RUNWARE_KEYS = {"RUNWARE_API_URL", "RUNWARE_API_KEY", "RUNWARE_MODEL"}
@@ -89,6 +90,14 @@ def _validate(key, value):
             guidance = math.nan
         if not math.isfinite(guidance) or guidance <= 0:
             raise ValueError("Сила следования стилю должна быть положительным числом.")
+    elif key == "COST_MULTIPLIER":
+        try:
+            multiplier = Decimal(value.replace(",", "."))
+            if not multiplier.is_finite() or multiplier < 0 or not math.isfinite(float(multiplier)):
+                raise ValueError
+        except (DecimalException, OverflowError, ValueError):
+            raise ValueError("Введите неотрицательный множитель стоимости, например 1 или 2,5.") from None
+        value = str(multiplier) if multiplier else "0"
     elif key in {"OPENROUTER_MODEL", "OPENROUTER_REVIEW_MODEL"} and (
             not re.fullmatch(r"[^\s/?#]+/[^\s?#]+", value) or not value.isprintable()):
         raise ValueError("Укажите модель OpenRouter в формате автор/модель.")

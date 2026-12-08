@@ -1,4 +1,4 @@
-"""Per-song accounting from OpenRouter chat completion responses."""
+"""Per-song usage and provider charges in dollars."""
 
 from decimal import Decimal, DecimalException
 from math import isfinite
@@ -43,6 +43,18 @@ def add_cost(left: str | float | int | None, right: str | float | int | None) ->
     except DecimalException:
         return None
     return str(total) if total.is_finite() else None
+
+
+def multiply_cost(amount: str | float | int | None, multiplier: Decimal) -> str | None:
+    if amount is None:
+        return None
+    try:
+        total = Decimal(str(amount)) * multiplier
+    except DecimalException:
+        return None
+    if not total.is_finite():
+        return None
+    return str(total) if total else "0"
 
 
 def add_usage(total: Usage | None, sample: Usage) -> Usage:

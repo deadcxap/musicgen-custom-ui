@@ -60,9 +60,15 @@ async def test_cloud_draft_approval_history_and_download_use_studio_permissions(
             (await admin.post("/api/admin/users", json=login)).raise_for_status()
             assert (await client.post("/login", data=login)).status_code == 303
 
+        pricing = {"changes": {"COST_MULTIPLIER": "2,5"}}
+        assert (await artist.patch("/api/admin/settings", json=pricing)).status_code == 403
+        (await admin.patch("/api/admin/settings", json=pricing)).raise_for_status()
         draft = (await artist.post("/api/drafts", json={"request": "Песня про поезд"})).raise_for_status().json()
+        assert draft["preparation_costs"] == {"text": "0.00300", "reviews": "0"}
+        assert draft["usage"]["cost_usd"] == "0.00300"
         draft_path = "/api/drafts/" + draft["id"]
         updated = (await artist.post(draft_path + "/regenerate")).raise_for_status().json()
+        assert updated["preparation_costs"]["text"] == "0.00600"
         assert len(prompts) == 2 and all("3000" in prompt and "Runware" in prompt for prompt in prompts)
         approval = {"expected_engine": "runware", "brief": updated["brief"]}
         invalid = {**approval, "brief": {**updated["brief"], "lyrics": "🎵" * 3001}}
@@ -89,14 +95,18 @@ async def test_cloud_draft_approval_history_and_download_use_studio_permissions(
             detail = entry.json()
             assert detail["engine"] == "runware" and detail["payload"] == [task]
             assert detail["lyrics"] == updated["brief"]["lyrics"] and detail["duration_seconds"] > 0
-            assert detail["costs"] == costs
+            multiplier = Decimal("1" if client is admin else "2.5")
+            expected = {kind: str(Decimal(amount) * multiplier) for kind, amount in costs.items()}
+            assert detail["costs"] == expected
+            assert Decimal(detail["usage"]["cost_usd"]) == (Decimal("0.0024") + reviews) * multiplier
             metadata = {"taskUUID": task["taskUUID"], "audioUUID": audio_id, "seed": 0}
             if client is admin:
                 metadata["cost"] = 0.0012
             assert detail["runware"] == metadata
             listing = (await client.get("/api/state")).raise_for_status()
             [track] = listing.json()["history" if client is admin else "jobs"]
-            assert track["costs"] == costs
+            assert track["costs"] == expected
+            assert track["usage"] == detail["usage"]
             for response in (entry, listing):
                 assert private_url not in response.text and cloud_key not in response.text
             audio = await client.get("/api/audio/" + draft["id"], headers={"Range": "bytes=0-3"})
@@ -104,6 +114,9 @@ async def test_cloud_draft_approval_history_and_download_use_studio_permissions(
             assert (await client.get(history + "/score")).status_code == 404
         assert (await visitor.get(history)).status_code == 404
         assert (await visitor.get("/api/audio/" + draft["id"])).status_code == 404
+        (await admin.patch("/api/admin/settings", json={"changes": {"COST_MULTIPLIER": "0"}})).raise_for_status()
+        assert (await artist.get(history)).json()["costs"] == dict.fromkeys(costs, "0")
+        assert (await admin.get(history)).json()["costs"] == costs
         (await artist.delete(history)).raise_for_status()
         assert (await admin.get(history)).status_code == 404
         balance = await admin.get("/api/admin/balances", params={"service": "runware"})

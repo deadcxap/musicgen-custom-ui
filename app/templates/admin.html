@@ -1,4 +1,4 @@
-{% macro setting(key, label, kind='text', choices=[]) %}
+{% macro setting(key, label, kind='text', choices=[], inputmode=None) %}
   <div class="setting" data-setting="{{ key }}">
     <label for="{{ key }}">{{ label }}</label>
     {% if choices %}
@@ -7,6 +7,7 @@
       </select>
     {% else %}
       <input id="{{ key }}" data-input="{{ key }}" type="{{ kind }}"
+             {% if inputmode %}inputmode="{{ inputmode }}"{% endif %}
              autocomplete="{{ 'new-password' if kind == 'password' else 'off' }}" spellcheck="false">
     {% endif %}
     {{ field_actions(key) }}
@@ -139,7 +140,9 @@
                 <div class="settings-grid">
                   {{ setting('FORWARDED_ALLOW_IPS', 'Доверенные адреса прокси') }}
                   {{ setting('UVICORN_LOG_LEVEL', 'Уровень журналирования', choices=[('critical','critical'),('error','error'),('warning','warning'),('info','info'),('debug','debug'),('trace','trace')]) }}
+                  {{ setting('COST_MULTIPLIER', 'Множитель стоимости', inputmode='decimal') }}
                 </div>
+                <p class="hint">Множитель применяется к стоимости текста, проверок и музыки у обычных пользователей. По умолчанию используется 1.</p>
                 <p class="hint">Каталог данных (DATA_DIR) и порт задаются при запуске контейнера.</p>
               </div>
             </section>

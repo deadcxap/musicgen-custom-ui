@@ -4,6 +4,7 @@ import logging
 import re
 from contextlib import AsyncExitStack
 from dataclasses import dataclass
+from decimal import Decimal
 from functools import cache, reduce
 from pathlib import Path
 from typing import Annotated, Literal
@@ -26,7 +27,7 @@ from app.references import References
 from app.sources import STREAMERBOT_EVENTS, TWITCH_CALLBACK, TWITCH_EVENTS
 from app.sources.manual import ManualRequest
 from app.storage import AccountConflict, SESSION_SECONDS, SessionExpired, StudioStorage
-from app.usage import add_usage, empty_usage
+from app.usage import add_usage, empty_usage, multiply_cost
 from app.yue_score import edit_score, score_info
 
 
@@ -53,17 +54,31 @@ class Studio:
     store: StudioStorage
     refs: References
     is_admin: bool
+    cost_multiplier: Decimal
 
     @property
     def history_owner(self) -> str | None:
         return None if self.is_admin else self.owner
+
+    def display_costs(self, record: dict) -> dict:
+        if self.cost_multiplier == 1:
+            return record
+        displayed = dict(record)
+        for key in ("costs", "preparation_costs"):
+            if (costs := record.get(key)) is not None:
+                displayed[key] = {kind: multiply_cost(amount, self.cost_multiplier) for kind, amount in costs.items()}
+        if (usage := record.get("usage")) is not None:
+            displayed["usage"] = {**usage, "cost_usd": multiply_cost(usage.get("cost_usd"), self.cost_multiplier)}
+        return displayed
 
 
 async def current_studio(request: Request) -> Studio:
     user = request.state.user
     owner = user["id"]
     state = request.app.state
-    return Studio(owner, state.store.for_user(owner), state.refs.for_user(owner), user["is_admin"])
+    is_admin = user["is_admin"]
+    multiplier = Decimal(1 if is_admin else state.runtime.values["COST_MULTIPLIER"])
+    return Studio(owner, state.store.for_user(owner), state.refs.for_user(owner), is_admin, multiplier)
 
 
 SignedInStudio = Annotated[Studio, Depends(current_studio)]
@@ -272,8 +287,8 @@ def attach_routes(app: FastAPI):
 
     @app.get("/api/state")
     async def current_state(studio: SignedInStudio, request: Request, viewer_page: Annotated[int, Query(ge=1)] = 1):
-        jobs = state.queue.state(studio.history_owner)
-        drafts = studio.store.drafts()
+        jobs = [studio.display_costs(job) for job in state.queue.state(studio.history_owner)]
+        drafts = [studio.display_costs(draft) for draft in studio.store.drafts()]
         result = {"drafts": drafts, "jobs": jobs, "presets": studio.refs.presets(),
                   "engine": state.queue.engine_name, "settings": studio.store.settings(),
                   "viewer_requests": state.viewers.snapshot(studio.owner, drafts, viewer_page),
@@ -341,7 +356,7 @@ def attach_routes(app: FastAPI):
         if draft is None:
             raise HTTPException(409, "Заявка изменилась во время подготовки черновика.")
         logger.info("Создан черновик %s.", draft["id"])
-        return review_new_words(studio, draft)
+        return studio.display_costs(review_new_words(studio, draft))
 
     @app.post("/api/drafts", status_code=201)
     async def new_draft(studio: SignedInStudio, payload: ManualRequest):
@@ -365,7 +380,7 @@ def attach_routes(app: FastAPI):
         row = viewer_or_404(studio, id)
         status = state.viewers.status(row, studio.store)
         if status == "draft" and (draft := studio.store.draft(row["draft_id"])):
-            return draft
+            return studio.display_costs(draft)
         if status not in {"pending", "preparing", "retry", "failed"} or row["revision"] != payload.revision:
             raise HTTPException(409, "Заявка изменилась. Откройте её снова.")
         if not row["request"]:
@@ -410,7 +425,7 @@ def attach_routes(app: FastAPI):
                 logger.warning("Черновик %s успели изменить или закрыть во время пересоздания.", draft["id"])
                 raise HTTPException(409, "Черновик изменился во время генерации. Откройте его снова.")
             logger.info("Черновик %s пересоздан.", draft["id"])
-            return review_new_words(studio, updated)
+            return studio.display_costs(review_new_words(studio, updated))
 
     @app.post("/api/drafts/{key}/review")
     async def review(studio: SignedInStudio, key: str, payload: ReviewRequest):
@@ -436,7 +451,7 @@ def attach_routes(app: FastAPI):
                                          review_edits=payload.review_edits)
         if draft is None:
             raise HTTPException(404, "Черновик уже закрыт.")
-        return draft
+        return studio.display_costs(draft)
 
     @app.post("/api/drafts/{key}/score")
     async def plan_score(studio: SignedInStudio, key: str, payload: GenerationRequest):
@@ -529,7 +544,7 @@ def attach_routes(app: FastAPI):
         detail = await state.queue.history_detail(key, studio.history_owner, include_runware_cost=studio.is_admin)
         if detail is None:
             raise HTTPException(404, "Запись истории не найдена.")
-        return detail
+        return studio.display_costs(detail)
 
     def copy_variant(studio, key):
         with state.queue.variant_source(key, studio.owner) as source:
@@ -548,7 +563,7 @@ def attach_routes(app: FastAPI):
     @app.post("/api/history/{key}/variant", status_code=201)
     async def new_variant(studio: SignedInStudio, key: str):
         draft = await asyncio.to_thread(copy_variant, studio, key)
-        return review_new_words(studio, draft)
+        return studio.display_costs(review_new_words(studio, draft))
 
     @app.delete("/api/history/{key}")
     async def delete_result(studio: SignedInStudio, key: str):
