@@ -54,11 +54,20 @@ async def test_admin_can_listen_to_another_studio_without_announcing_its_complet
         await studio.evaluate(AUDIO_OBSERVER)
         await submit_song(artist, title, "[Verse]\n" + lyrics)
         row = studio.locator(".history-row").filter(has_text=title)
+        own_row = artist.locator(".history-row").filter(has_text=title)
+        costs = "Стоимость: текст $0,0012, проверки $0,0001, музыка $0,00, ВСЕГО $0,0013"
         await pw.expect(row.locator(".history-owner")).to_contain_text("radio")
+        for track in (row, own_row):
+            await pw.expect(track.locator(".history-metrics")).to_contain_text(costs)
+            await pw.expect(track.locator(".history-metrics")).not_to_contain_text("Токены")
         await pw.expect(studio.locator("#queue-count")).to_have_text("0")
         await pw.expect(artist.locator("#queue-count")).to_have_text("1")
         await row.locator(".history-details > summary").click()
         await pw.expect(row.locator(".history-lyrics")).to_contain_text(lyrics)
+        await pw.expect(row.locator(".history-tokens")).to_have_text("Токены OpenRouter — 230")
+        await own_row.locator(".history-details > summary").click()
+        await pw.expect(own_row.locator(".history-lyrics")).to_contain_text(lyrics)
+        await pw.expect(own_row.locator(".history-tokens")).to_have_count(0)
         upstream.held_tasks.remove(1)
         listen = row.get_by_role("button", name="Слушать")
         await pw.expect(listen).to_be_visible(timeout=10000)
@@ -284,8 +293,9 @@ async def test_history_and_player_share_approved_lyrics_across_track_changes(stu
         assert payload["time_signature"] == "4" and "audio_duration" not in payload
         await pw.expect(first.locator(".history-metrics")).to_contain_text("Трек 0:02")
         # Only the draft and its initial lyric review were requested.
-        await pw.expect(first.locator(".history-metrics")).to_contain_text("Токены OpenRouter — 230")
-        await pw.expect(first.locator(".history-metrics")).to_contain_text("Стоимость — 0,0013")
+        await pw.expect(first.locator(".history-tokens")).to_have_text("Токены OpenRouter — 230")
+        await pw.expect(first.locator(".history-metrics")).to_contain_text(
+            "Стоимость: текст $0,0012, проверки $0,0001, музыка $0,00, ВСЕГО $0,0013")
         await first.get_by_role("button", name="Слушать").click()
         await pw.expect(page.locator("#player-title")).to_have_text("Авторский текст")
         assert await display.text_content() == "Лапы в руки (пора)\n\nВместе!"
@@ -303,16 +313,20 @@ async def test_history_distinguishes_free_tiny_and_unreported_costs(studio):
     initial = await (await page.request.get("/api/state")).json()
     job = {"status": "failed", "created_at": 1700000000, "deletable": True, "elapsed_seconds": 3}
     initial["history"] = [
-        {**job, "id": "legacy", "request": "Старая заявка", "usage": None},
-        {**job, "id": "free", "request": "Бесплатная модель", "usage": {"total_tokens": 0, "cost_usd": "0"}},
-        {**job, "id": "tiny", "request": "Малая стоимость", "usage": {"total_tokens": 1, "cost_usd": "0.000000001"}},
+        {**job, "id": "legacy", "request": "Старая заявка",
+         "costs": {"text": None, "reviews": None, "music": "0", "total": "0.0013"}},
+        {**job, "id": "free", "request": "Бесплатная модель",
+         "costs": {"text": "0", "reviews": "0", "music": "0", "total": "0"}},
+        {**job, "id": "tiny", "request": "Малая стоимость",
+         "costs": {"text": "0.000000001", "reviews": "0", "music": "0", "total": "0.000000001"}},
     ]
     await page.route("**/api/state", lambda route: route.fulfill(json=initial))
     await page.reload()
     metrics = page.locator(".history-metrics")
-    await pw.expect(metrics.nth(2)).to_contain_text("Токены OpenRouter — нет данных · Стоимость — нет данных")
-    await pw.expect(metrics.nth(1)).to_contain_text("Токены OpenRouter — 0 · Стоимость — 0,00")
-    await pw.expect(metrics.nth(0)).to_contain_text("Стоимость — < 0,00000001")
+    await pw.expect(metrics.nth(2)).to_contain_text(
+        "Стоимость: текст нет данных, проверки нет данных, музыка $0,00, ВСЕГО $0,0013")
+    await pw.expect(metrics.nth(1)).to_contain_text("Стоимость: текст $0,00, проверки $0,00, музыка $0,00, ВСЕГО $0,00")
+    await pw.expect(metrics.nth(0)).to_contain_text("Стоимость: текст < $0,00000001")
 
 
 async def test_history_keeps_open_entry_and_focus_while_job_finishes(studio, upstream):

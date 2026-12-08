@@ -308,6 +308,7 @@ def test_approval_freezes_clip_fifo_and_history(tmp_path):
         assert reviewed_draft(client, variant["id"]) == {
             **variant, "review": {"status": "clean", "findings": []},
             "usage": {"total_tokens": 30, "cost_usd": "0.0001"},
+            "preparation_costs": {"text": "0", "reviews": "0.0001"},
         }
         assert len(client.get("/api/state").json()["drafts"]) == 1
 
@@ -411,6 +412,7 @@ async def test_approval_in_another_tab_includes_inflight_regeneration(tmp_path, 
             assert (await approval).is_success
         jobs = (await client.get("/api/state")).json()["jobs"]
         assert len(jobs) == 1 and jobs[0]["usage"] == {"total_tokens": 460, "cost_usd": "0.0026"}
+        assert jobs[0]["costs"] == {"text": "0.0024", "reviews": "0.0002", "music": "0", "total": "0.0026"}
 
 
 @pytest.mark.skipif(not shutil.which("ffmpeg"), reason="FFmpeg is required for the HTTP audio flow")

@@ -6,11 +6,12 @@ import sqlite3
 import time
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Literal
 from uuid import uuid4
 
 from app.briefs import normalize_newlines
 from app.lyric_review import retained_findings
-from app.usage import Usage, add_usage
+from app.usage import Usage, add_cost, add_usage
 
 
 SESSION_SECONDS = 7 * 24 * 60 * 60
@@ -81,6 +82,7 @@ class StudioStorage:
         review = json.loads(record) if record and not brief["instrumental"] else None
         data["review"] = (review["result"] if review and review["hash"] == lyrics_hash(brief.get("lyrics", ""))
                           else None)
+        data["preparation_costs"] = json.loads(row["preparation_costs"]) if row["preparation_costs"] else None
         return {**data, "brief": brief, "usage": json.loads(row["usage"]) if row["usage"] else None,
                 "missing_reference": bool(row["missing_reference"])}
 
@@ -104,19 +106,27 @@ class StudioStorage:
     def insert_draft(self, db, request, brief, usage: Usage | None = None, *,
                      reference_id: str | None = None, missing_reference: bool = False):
         key = uuid4().hex
+        costs = json.dumps({"text": usage["cost_usd"], "reviews": "0"}) if usage is not None else None
         db.execute("""
-            INSERT INTO draft (id,owner,request,brief,created,usage,reference_id,missing_reference)
-            VALUES (?,?,?,?,?,?,?,?)
+            INSERT INTO draft (id,owner,request,brief,created,usage,preparation_costs,reference_id,missing_reference)
+            VALUES (?,?,?,?,?,?,?,?,?)
         """, (key, self.owner, request, json.dumps(brief, ensure_ascii=False), time.time(),
-              json.dumps(usage) if usage is not None else None, reference_id, missing_reference))
+              json.dumps(usage) if usage is not None else None, costs, reference_id, missing_reference))
         return key
 
-    def _add_usage(self, db, key: str, sample: Usage):
-        row = db.execute("SELECT usage FROM draft WHERE owner=? AND id=?", (self.owner, key)).fetchone()
+    def _add_usage(self, db, key: str, sample: Usage, category: Literal["text", "reviews"]):
+        row = db.execute("SELECT usage, preparation_costs FROM draft WHERE owner=? AND id=?",
+                         (self.owner, key)).fetchone()
         if row is not None:
             previous = json.loads(row["usage"]) if row["usage"] else None
             total = add_usage(previous, sample)
-            db.execute("UPDATE draft SET usage=? WHERE owner=? AND id=?", (json.dumps(total), self.owner, key))
+            costs = row["preparation_costs"]
+            if costs is not None:
+                breakdown = json.loads(costs)
+                breakdown[category] = add_cost(breakdown[category], sample["cost_usd"])
+                costs = json.dumps(breakdown)
+            db.execute("UPDATE draft SET usage=?, preparation_costs=? WHERE owner=? AND id=?",
+                       (json.dumps(total), costs, self.owner, key))
 
     @staticmethod
     def score_inputs(brief):
@@ -146,7 +156,7 @@ class StudioStorage:
     def add_usage(self, key: str, sample: Usage):
         with self.connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            self._add_usage(db, key, sample)
+            self._add_usage(db, key, sample, "text")
 
     @staticmethod
     def _review_after_edit(row, brief, edits):
@@ -205,7 +215,7 @@ class StudioStorage:
             # Even a superseded result can carry a bill for the completed call.
             db.execute("BEGIN IMMEDIATE")
             for sample in charges:
-                self._add_usage(db, key, sample)
+                self._add_usage(db, key, sample, "reviews")
             db.execute("UPDATE draft SET review_in_flight=0 WHERE owner=? AND id=?", (self.owner, key))
             return db.execute("""UPDATE draft SET lyric_review=json_set(lyric_review, '$.result', json(?))
                 WHERE owner=? AND id=? AND json_extract(lyric_review, '$.ticket')=?
@@ -243,7 +253,8 @@ class Storage(StudioStorage):
                 CREATE TABLE IF NOT EXISTS draft (
                     id TEXT PRIMARY KEY, request TEXT NOT NULL, brief TEXT NOT NULL,
                     reference_id TEXT, revision INTEGER NOT NULL DEFAULT 0, created REAL NOT NULL,
-                    usage TEXT, missing_reference INTEGER NOT NULL DEFAULT 0, owner TEXT NOT NULL DEFAULT 'admin'
+                    usage TEXT, preparation_costs TEXT, missing_reference INTEGER NOT NULL DEFAULT 0,
+                    owner TEXT NOT NULL DEFAULT 'admin'
                 );
                 CREATE TABLE IF NOT EXISTS account (
                     id TEXT PRIMARY KEY, username TEXT UNIQUE, password_hash BLOB,
@@ -260,6 +271,8 @@ class Storage(StudioStorage):
             columns = {row["name"] for row in db.execute("PRAGMA table_info(draft)")}
             if "usage" not in columns:
                 db.execute("ALTER TABLE draft ADD COLUMN usage TEXT")
+            if "preparation_costs" not in columns:
+                db.execute("ALTER TABLE draft ADD COLUMN preparation_costs TEXT")
             if "missing_reference" not in columns:
                 db.execute("ALTER TABLE draft ADD COLUMN missing_reference INTEGER NOT NULL DEFAULT 0")
             if "owner" not in columns:
@@ -271,7 +284,9 @@ class Storage(StudioStorage):
             if "review_in_flight" not in columns:
                 db.execute("ALTER TABLE draft ADD COLUMN review_in_flight INTEGER NOT NULL DEFAULT 0")
             # An interrupted upstream call may have been billed before its receipt arrived.
-            db.execute("UPDATE draft SET usage=NULL, review_in_flight=0 WHERE review_in_flight=1")
+            db.execute("""UPDATE draft SET usage=NULL, review_in_flight=0,
+                          preparation_costs=json_set(preparation_costs, '$.reviews', NULL)
+                          WHERE review_in_flight=1""")
             db.execute("""UPDATE draft SET lyric_review=json_set(lyric_review, '$.result.status', 'error',
                           '$.result.detail', 'Проверка прервана перезапуском панели. Можно повторить.')
                           WHERE json_extract(lyric_review, '$.result.status')='pending'""")

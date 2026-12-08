@@ -596,9 +596,14 @@ function renderJobs() {
   renderHistory(history);
 }
 
-const costFormat = new Intl.NumberFormat("ru", {
-  style: "currency", currency: "USD", currencyDisplay: "narrowSymbol", maximumFractionDigits: 8,
-});
+const costFormat = new Intl.NumberFormat("ru", {minimumFractionDigits: 2, maximumFractionDigits: 8});
+
+function formatCost(value) {
+  const cost = Number(value);
+  if (value == null || !Number.isFinite(cost) || cost < 0) return "нет данных";
+  if (cost > 0 && cost < 1e-8) return "< $" + costFormat.format(1e-8);
+  return "$" + costFormat.format(cost);
+}
 
 function songTime(seconds) {
   if (!Number.isFinite(seconds)) return "нет данных";
@@ -610,14 +615,9 @@ function historyMetrics(job) {
   const parts = [];
   if (!active(job)) parts.push("Генерация " + songTime(job.elapsed_seconds));
   if (job.status === "ready") parts.push("Трек " + songTime(job.duration_seconds));
-  const tokens = job.usage?.total_tokens;
-  const cost = job.usage?.cost_usd;
-  let price = "нет данных";
-  if (cost != null && Number.isFinite(Number(cost))) {
-    price = cost > 0 && cost < 1e-8 ? "< " + costFormat.format(1e-8) : costFormat.format(Number(cost));
-  }
-  const costLabel = job.engine === "runware" ? "Стоимость OpenRouter — " : "Стоимость — ";
-  parts.push("Токены OpenRouter — " + (tokens?.toLocaleString("ru") ?? "нет данных"), costLabel + price);
+  const {text, reviews, music, total} = job.costs ?? {};
+  parts.push(`Стоимость: текст ${formatCost(text)}, проверки ${formatCost(reviews)}, ` +
+             `музыка ${formatCost(music)}, ВСЕГО ${formatCost(total)}`);
   return parts.join(" · ");
 }
 
@@ -709,6 +709,10 @@ async function showHistoryDetail(job, content) {
     const options = fields?.request?.options;
     const body = document.createDocumentFragment();
     if (data.brief || fields) body.append(historyBrief(data, engine));
+    if (document.documentElement.hasAttribute("data-admin")) {
+      const tokens = data.usage?.total_tokens?.toLocaleString("ru") ?? "нет данных";
+      body.append(dom("p", "meta history-tokens", "Токены OpenRouter — " + tokens));
+    }
     if (data.score_parameters) body.append(historyScoreParameters(data.score_parameters, Boolean(options?.abc)));
     if (fields) {
       const settings = historySection("history-engine-params", "Параметры запроса к " + name);
@@ -735,7 +739,7 @@ async function showHistoryDetail(job, content) {
       const result = historySection("history-runware", "Ответ Runware");
       const rows = [["ID аудио", data.runware.audioUUID], ["Seed", data.runware.seed]];
       if (data.runware.cost != null && Number.isFinite(Number(data.runware.cost))) {
-        rows.push(["Стоимость Runware", costFormat.format(Number(data.runware.cost))]);
+        rows.push(["Стоимость Runware", formatCost(data.runware.cost)]);
       }
       result.append(historyParameters(rows));
       body.append(result);

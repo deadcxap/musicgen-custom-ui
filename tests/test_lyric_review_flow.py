@@ -48,27 +48,44 @@ async def test_vocal_review_regeneration_variant_and_usage_survive_restart(tmp_p
         checked = await wait_review(client, key, "flagged")
         assert checked["review"]["findings"] == [{**FINDING, "line": line, "occurrence": 1} for line in (2, 10)]
         assert checked["usage"] == {"total_tokens": 230, "cost_usd": "0.0013"}
+        assert checked["preparation_costs"] == {"text": "0.0012", "reviews": "0.0001"}
         assert upstream.reviews == [lyrics] and not upstream.submissions
 
     async with signed_in(tmp_path, upstream) as (_, client):
-        assert (await wait_review(client, key, "flagged"))["review"] == checked["review"]
+        restored = await wait_review(client, key, "flagged")
+        assert restored["review"] == checked["review"]
+        assert restored["preparation_costs"] == checked["preparation_costs"]
         assert upstream.reviews == [lyrics]
         upstream.review_findings = []
         regenerated = (await client.post(path + "/regenerate")).raise_for_status().json()
+        regenerated_lyrics = regenerated["brief"]["lyrics"]
         assert regenerated["review"]["status"] == "pending"
         rechecked = await wait_review(client, key, "clean")
-        assert upstream.reviews == [lyrics, regenerated["brief"]["lyrics"]]
+        assert upstream.reviews == [lyrics, regenerated_lyrics]
         assert not upstream.submissions
         assert rechecked["usage"] == {"total_tokens": 460, "cost_usd": "0.0026"}
+        assert rechecked["preparation_costs"] == {"text": "0.0024", "reviews": "0.0002"}
 
+        for _ in range(5):
+            extra = await client.post(path + "/review", json={"lyrics": regenerated_lyrics})
+            assert extra.raise_for_status().json()["status"] == "clean"
         assert (await client.post(path + "/approve", json={"brief": regenerated["brief"]})).is_success
         history = "/api/history/" + key
-        assert (await client.get(history)).json()["usage"] == rechecked["usage"]
+        approved = (await client.get(history)).raise_for_status().json()
+        assert approved["usage"] == {"total_tokens": 610, "cost_usd": "0.0031"}
+        assert approved["costs"] == {"text": "0.0024", "reviews": "0.0007", "music": "0", "total": "0.0031"}
         variant = (await client.post(history + "/variant")).raise_for_status().json()
         assert variant["review"]["status"] == "pending"
-        assert (await wait_review(client, variant["id"], "clean"))["usage"] == {"total_tokens": 30, "cost_usd": "0.0001"}
-        assert upstream.reviews == [lyrics, regenerated["brief"]["lyrics"], variant["brief"]["lyrics"]]
-        assert [job["id"] for job in (await client.get("/api/state")).json()["jobs"]] == [key]
+        assert variant["preparation_costs"] == {"text": "0", "reviews": "0"}
+        reviewed = await wait_review(client, variant["id"], "clean")
+        assert reviewed["usage"] == {"total_tokens": 30, "cost_usd": "0.0001"}
+        variant_path = f"/api/drafts/{variant['id']}/approve"
+        (await client.post(variant_path, json={"brief": variant["brief"]})).raise_for_status()
+        jobs = (await client.get("/api/state")).json()["jobs"]
+        assert [job["id"] for job in jobs] == [key, variant["id"]]
+        assert jobs[1]["costs"] == {"text": "0", "reviews": "0.0001", "music": "0", "total": "0.0001"}
+        assert upstream.drafts == 2
+        assert upstream.reviews == [lyrics] + [regenerated_lyrics] * 6 + [variant["brief"]["lyrics"]]
 
 
 async def test_autosave_keeps_only_untouched_review_occurrences_across_restart(tmp_path, upstream):
@@ -142,10 +159,13 @@ async def test_interrupted_review_can_be_retried_after_restart(tmp_path, upstrea
         interrupted = await wait_review(client, key, "error")
         assert interrupted["brief"] == draft["brief"]
         assert interrupted["usage"] is None
+        assert interrupted["preparation_costs"] == {"text": "0.0012", "reviews": None}
         assert upstream.reviews == [lyrics] and not upstream.submissions
         retry = await client.post(f"/api/drafts/{key}/review", json={"lyrics": lyrics})
         assert retry.raise_for_status().json()["status"] == "clean"
-        assert (await wait_review(client, key, "clean"))["usage"] == {"total_tokens": None, "cost_usd": None}
+        reviewed = await wait_review(client, key, "clean")
+        assert reviewed["usage"] == {"total_tokens": None, "cost_usd": None}
+        assert reviewed["preparation_costs"] == interrupted["preparation_costs"]
         assert upstream.reviews == [lyrics, lyrics] and not upstream.submissions
 
 

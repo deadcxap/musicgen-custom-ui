@@ -509,6 +509,7 @@ def attach_routes(app: FastAPI):
                 if state.viewers.canceled(studio.owner, key):
                     raise HTTPException(409, "Зрителю уже вернули баллы на Twitch.")
                 state.queue.enqueue(key, draft["request"], approved, reference, usage=latest["usage"],
+                                    preparation_costs=latest["preparation_costs"],
                                     owner=studio.owner, abc=abc, selection=selection)
                 studio.store.remove_draft(key)
             return {"ok": True, "id": key}

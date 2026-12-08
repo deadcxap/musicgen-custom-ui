@@ -1,6 +1,6 @@
 """Per-song accounting from OpenRouter chat completion responses."""
 
-from decimal import Decimal
+from decimal import Decimal, DecimalException
 from math import isfinite
 from typing import TypedDict
 
@@ -8,6 +8,11 @@ from typing import TypedDict
 class Usage(TypedDict):
     total_tokens: int | None
     cost_usd: str | None
+
+
+class PreparationCosts(TypedDict):
+    text: str | None
+    reviews: str | None
 
 
 def empty_usage() -> Usage:
@@ -30,12 +35,21 @@ def completion_usage(body) -> Usage:
             "cost_usd": charge}
 
 
+def add_cost(left: str | float | int | None, right: str | float | int | None) -> str | None:
+    if left is None or right is None:
+        return None
+    try:
+        total = Decimal(str(left)) + Decimal(str(right))
+    except DecimalException:
+        return None
+    return str(total) if total.is_finite() else None
+
+
 def add_usage(total: Usage | None, sample: Usage) -> Usage:
     """A total is known only when every contributing response reported it."""
     tokens = cost = None
     if total is not None:
         if total["total_tokens"] is not None and sample["total_tokens"] is not None:
             tokens = total["total_tokens"] + sample["total_tokens"]
-        if total["cost_usd"] is not None and sample["cost_usd"] is not None:
-            cost = str(Decimal(total["cost_usd"]) + Decimal(sample["cost_usd"]))
+        cost = add_cost(total["cost_usd"], sample["cost_usd"])
     return {"total_tokens": tokens, "cost_usd": cost}

@@ -24,6 +24,7 @@ from app.clients.yue2 import MAX_METADATA, YueUncertain
 from app.queue_engines import (
     AceGeneration, RunwareGeneration, YueGeneration, RESTORE_CONFIGURATION, TIMEOUT, YUE_UNCERTAIN, _job_id,
 )
+from app.usage import PreparationCosts, add_cost
 from app.yue_score import score_info
 
 
@@ -51,11 +52,15 @@ def _saved_json(raw, expected=dict):
     return value if isinstance(value, expected) else None
 
 
-def _record_runware_sample(db, seq, raw_result, seconds):
+def _runware_cost(raw_result):
     metadata = _saved_json(raw_result) or {}
     cost = metadata.get("cost")
-    if (type(cost) not in (int, float) or not 0 <= cost <= sys.float_info.max or
-            type(seconds) not in (int, float) or not 0 < seconds < math.inf):
+    return cost if type(cost) in (int, float) and 0 <= cost <= sys.float_info.max else None
+
+
+def _record_runware_sample(db, seq, raw_result, seconds):
+    cost = _runware_cost(raw_result)
+    if cost is None or type(seconds) not in (int, float) or not 0 < seconds < math.inf:
         return
     db.execute("""INSERT INTO runware_samples(job_seq, duration_seconds, cost_usd) VALUES(?, ?, ?)
                   ON CONFLICT(job_seq) DO NOTHING""", (seq, seconds, float(cost)))
@@ -108,7 +113,8 @@ class Queue:
                     status TEXT NOT NULL, stage TEXT NOT NULL, error TEXT, progress INTEGER,
                     created_at REAL NOT NULL, submitted_at REAL, ready_at REAL, last_update REAL,
                     remote_id TEXT, audio_route TEXT, idle_since REAL, status_since REAL,
-                    payload TEXT, usage TEXT, duration_seconds REAL, instrumental INTEGER NOT NULL DEFAULT 0
+                    payload TEXT, usage TEXT, preparation_costs TEXT, duration_seconds REAL,
+                    instrumental INTEGER NOT NULL DEFAULT 0
                 )
             """)
             columns = {column["name"] for column in db.execute("PRAGMA table_info(jobs)")}
@@ -140,6 +146,8 @@ class Queue:
                                (json.dumps(payload, ensure_ascii=False), row["seq"]))
             if "usage" not in columns:
                 db.execute("ALTER TABLE jobs ADD COLUMN usage TEXT")
+            if "preparation_costs" not in columns:
+                db.execute("ALTER TABLE jobs ADD COLUMN preparation_costs TEXT")
             if "duration_seconds" not in columns:
                 db.execute("ALTER TABLE jobs ADD COLUMN duration_seconds REAL")
             if "instrumental" not in columns:
@@ -314,8 +322,8 @@ class Queue:
             db.close()
 
     def enqueue(self, draft_id: str, request: str, brief: dict, reference: Path | None = None,
-                *, usage: dict | None = None, owner: str = "admin", abc: str | None = None, seed: int | None = None,
-                selection: dict | None = None) -> str:
+                *, usage: dict | None = None, preparation_costs: PreparationCosts | None = None,
+                owner: str = "admin", abc: str | None = None, seed: int | None = None, selection: dict | None = None) -> str:
         with self._db() as db:
             db.execute("BEGIN IMMEDIATE")
             if db.execute("SELECT 1 FROM jobs WHERE id=? AND owner=?", (draft_id, owner)).fetchone():
@@ -328,11 +336,12 @@ class Queue:
                 raise ValueError(f"{name} не поддерживает аудиореференсы. Снимите референс перед отправкой.")
             payload = self.engine.payload(brief, abc=abc, seed=seed)
             row = db.execute("""
-                INSERT INTO jobs(id, owner, request, brief, payload, usage, created_at, instrumental, engine, ace_config,
-                                 selection, status, stage)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 'В очереди') RETURNING seq, id
+                INSERT INTO jobs(id, owner, request, brief, payload, usage, preparation_costs, created_at, instrumental,
+                                 engine, ace_config, selection, status, stage)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', 'В очереди') RETURNING seq, id
             """, (draft_id, owner, request, json.dumps(brief, ensure_ascii=False),
                   json.dumps(payload, ensure_ascii=False), json.dumps(usage) if usage is not None else None,
+                  json.dumps(preparation_costs) if preparation_costs is not None else None,
                   time.time(), brief.get("instrumental", False), self.engine_name, self.configuration_id,
                   json.dumps(selection, ensure_ascii=False) if selection else None)).fetchone()
             if reference is not None:
@@ -355,10 +364,21 @@ class Queue:
         if row["engine"] in {"yue2", "runware"} and row["status"] in {"running", "finishing"}:
             finished = time.time()
         started = row["submitted_at"]
+        usage = _saved_json(row["usage"])
+        preparation = _saved_json(row["preparation_costs"]) or {}
+        music = "0"
+        if row["engine"] == "runware":
+            charge = _runware_cost(row["runware_result"])
+            if charge is not None:
+                music = str(charge)
+            elif row["status"] != "queued":
+                music = None
         return {
             "elapsed_seconds": max(0, finished - started) if finished is not None and started is not None else None,
             "duration_seconds": row["duration_seconds"],
-            "usage": json.loads(row["usage"]) if row["usage"] is not None else None,
+            "usage": usage,
+            "costs": {"text": preparation.get("text"), "reviews": preparation.get("reviews"), "music": music,
+                      "total": add_cost(usage.get("cost_usd") if usage is not None else None, music)},
         }
 
     def consumed_ids(self) -> list[str]:
@@ -388,7 +408,8 @@ class Queue:
         with self._db() as db:
             rows = db.execute(f"""
                 SELECT id, owner, request, engine, ace_config, status, stage, error, progress, created_at, ready_at,
-                       last_update, status_since, submitted_at, duration_seconds, usage, instrumental
+                       last_update, status_since, submitted_at, duration_seconds, usage, preparation_costs, instrumental,
+                       runware_result
                 FROM jobs WHERE status != 'removed' {owner_filter} ORDER BY seq
             """, {"owner": owner}).fetchall()
         jobs = []
@@ -398,6 +419,7 @@ class Queue:
             job = dict(row)
             if owner is not None:
                 del job["owner"]
+            del job["preparation_costs"], job["runware_result"]
             job["instrumental"] = bool(row["instrumental"])
             job.update(self._metrics(row))
             since = job.pop("status_since")
@@ -453,7 +475,7 @@ class Queue:
         with self._db() as db:
             row = db.execute("""
                 SELECT seq, engine, payload, brief, selection, clip, status, ready_at, status_since, submitted_at,
-                       duration_seconds, usage, instrumental, runware_result
+                       duration_seconds, usage, preparation_costs, instrumental, runware_result
                 FROM jobs WHERE id=:id AND (owner=:owner OR :owner IS NULL) AND status != 'removed'
             """, {"id": job_id, "owner": owner}).fetchone()
         if row is None:
@@ -564,7 +586,7 @@ class Queue:
             # Keep only a tombstone so a delayed second approval cannot resubmit.
             db.execute(f"""
                 UPDATE jobs SET status='removed', request='', brief='', stage='', remote_id=NULL,
-                    audio_route=NULL, error=NULL, payload=NULL, usage=NULL, selection=NULL,
+                    audio_route=NULL, error=NULL, payload=NULL, usage=NULL, preparation_costs=NULL, selection=NULL,
                     runware_result=NULL, next_download=NULL, download_until=NULL, duration_seconds=NULL, clip=NULL, instrumental=0
                     WHERE {filters}
             """, params)

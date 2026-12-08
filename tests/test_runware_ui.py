@@ -133,7 +133,7 @@ async def test_preview_and_open_history_track_the_cloud_result(studio, upstream,
     await pw.expect(row).to_have_attribute("data-status", "ready" if file_available else "failed", timeout=12000)
     await pw.expect(row.locator(".history-runware")).to_contain_text(upstream.audio_id)
     await pw.expect(row.locator(".history-runware")).to_contain_text("Стоимость Runware")
-    await pw.expect(row.locator(".history-metrics")).to_contain_text("Стоимость OpenRouter")
+    await pw.expect(row.locator(".history-metrics")).to_contain_text("музыка $0,0012, ВСЕГО $0,0025")
     await pw.expect(row.locator(".generation-payload pre")).to_be_visible()
     if file_available:
         download = row.locator(".history-download")

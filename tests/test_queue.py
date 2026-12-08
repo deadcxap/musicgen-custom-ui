@@ -90,6 +90,7 @@ async def test_fifo_duplicate_approval_snapshot_and_restart(tmp_path):
     reference.write_bytes(b"another excerpt")
     pending = await queue.history_detail("one")
     assert pending["payload"] == generation_payload(BRIEF)
+    assert pending["costs"] == {"text": None, "reviews": None, "music": "0", "total": "0.0023"}
     assert pending["has_reference"] and pending["elapsed_seconds"] is None
     assert [job["position"] for job in queue.state()] == [1, 2]
     worker = asyncio.create_task(queue.run())
@@ -117,6 +118,7 @@ async def test_fifo_duplicate_approval_snapshot_and_restart(tmp_path):
     assert detail["payload"] == expected and detail["has_reference"]
     assert detail["elapsed_seconds"] >= 0 and detail["duration_seconds"] is None  # Mock files contain no MP3.
     assert detail["usage"] == resumed.state()[0]["usage"] == usage
+    assert detail["costs"] == resumed.state()[0]["costs"] == pending["costs"]
     assert not (await resumed.history_detail("two"))["has_reference"]
     assert "payload" not in resumed.state()[0]
     assert resumed.media("one").read_bytes() == b"/v1/audio?path=one"
@@ -342,7 +344,8 @@ async def test_legacy_history_migrates_and_measures_saved_tracks_once(tmp_path, 
     assert detail == {"brief": BRIEF, "payload": generation_payload(BRIEF), "has_reference": False,
                       "reference_name": None, "instrumental": False, "score_parameters": None,
                       "engine": "ace_step", "lyrics": BRIEF["lyrics"], "has_score": False,
-                      "elapsed_seconds": 37, "duration_seconds": 97.2, "usage": None}
+                      "elapsed_seconds": 37, "duration_seconds": 97.2, "usage": None,
+                      "costs": {"text": None, "reviews": None, "music": "0", "total": None}}
     assert measured == ["3.mp3", "2.mp3"]
     assert restarted.state()[-1]["status"] == "failed" and generator.submissions == []
     damaged = await restarted.history_detail("damaged")

@@ -1,5 +1,6 @@
 import asyncio
 import json
+from decimal import Decimal
 
 import httpx
 import pytest
@@ -81,16 +82,22 @@ async def test_cloud_draft_approval_history_and_download_use_studio_permissions(
         task, = submissions
         assert task["model"] == cloud_model
         history = "/api/history/" + draft["id"]
+        reviews = Decimal("0.0001") * len(router.reviews)
+        costs = {"text": "0.0024", "reviews": str(reviews), "music": "0.0012", "total": str(Decimal("0.0036") + reviews)}
         for client in (artist, admin):
             entry = (await client.get(history)).raise_for_status()
             detail = entry.json()
             assert detail["engine"] == "runware" and detail["payload"] == [task]
             assert detail["lyrics"] == updated["brief"]["lyrics"] and detail["duration_seconds"] > 0
+            assert detail["costs"] == costs
             metadata = {"taskUUID": task["taskUUID"], "audioUUID": audio_id, "seed": 0}
             if client is admin:
                 metadata["cost"] = 0.0012
             assert detail["runware"] == metadata
-            for response in (entry, await client.get("/api/state")):
+            listing = (await client.get("/api/state")).raise_for_status()
+            [track] = listing.json()["history" if client is admin else "jobs"]
+            assert track["costs"] == costs
+            for response in (entry, listing):
                 assert private_url not in response.text and cloud_key not in response.text
             audio = await client.get("/api/audio/" + draft["id"], headers={"Range": "bytes=0-3"})
             assert (audio.status_code, audio.headers["content-type"], audio.content) == (206, "audio/flac", b"fLaC")
