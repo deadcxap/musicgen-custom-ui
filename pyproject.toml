@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "musicgen-custom-ui"
-version = "3.0.0"
+version = "3.0.1"
 description = "A streamer's control panel for song requests"
 requires-python = ">=3.12"
 dependencies = [
